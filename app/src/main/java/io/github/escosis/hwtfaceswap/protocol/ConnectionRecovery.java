@@ -55,6 +55,7 @@ public final class ConnectionRecovery {
         if (c.startsWith("WATCHFACE_OPERATION_UNCERTAIN_RECONNECT")) return false;
         if (c.startsWith("RECONNECT_AFTER_UNCERTAIN_FILE_RESULT")) return false;
         if (c.startsWith("RFCOMM_")) return true;
+        if (c.startsWith("CONNECTION_STAGE_TIMEOUT_LEGACY_GATT_")) return false;
         if (c.startsWith("CONNECTION_STAGE_TIMEOUT_")) return true;
         return false;
     }
@@ -84,6 +85,8 @@ public final class ConnectionRecovery {
             return "通讯通道未能建立，不能据此判断手表主动拒绝。符合条件时按800/1200毫秒最多恢复两次；仍失败请保留日志。";
         if ("LINK_WRITE_FAILED".equals(cause))
             return "写入通讯通道失败，具体原因尚未确认。符合条件时可有界恢复；请核对日志与当前连接状态。";
+        if (c.startsWith("CONNECTION_STAGE_TIMEOUT_LEGACY_GATT_"))
+            return "旧式 BLE 认证或绑定查询未在期限内收到回复。未更改配对或绑定，请保存连接日志。";
         if ("STAGE_TIMEOUT".equals(cause))
             return "当前阶段未在期限内完成，腕镜已中止本次会话。请保存日志，核对停在哪个阶段。";
         if ("BLUETOOTH_DISABLED".equals(cause)) return "手机蓝牙已关闭，请打开蓝牙后重连。";
@@ -93,6 +96,22 @@ public final class ConnectionRecovery {
             return "上一次表盘操作的结果无法确认，请重新连接后先刷新列表再操作。";
         if (c.equals("LIST_QUERY_TIMEOUT"))
             return "未收到本次表盘列表回复。请重新连接后刷新；这不表示手表没有表盘。";
+        if (c.equals("LEGACY_GATT_LINK_UNSUPPORTED"))
+            return "已通过 BLE 收到链路参数，但该旧式认证参数组合尚未支持。请保存连接日志，不需要重新配对经典蓝牙。";
+        if (c.startsWith("LEGACY_GATT_VERSION_UNSUPPORTED_"))
+            return "手表报告的旧式 BLE 认证版本尚未支持（" + c.substring("LEGACY_GATT_VERSION_UNSUPPORTED_".length()) + "）。";
+        if (c.equals("LEGACY_GATT_AUTH_REJECTED") || c.startsWith("LEGACY_GATT_PROOF_"))
+            return "未能验证旧式 BLE 的手表应答。腕镜已停止连接，没有更改配对或绑定。";
+        if (c.equals("LEGACY_GATT_BIND_REQUIRED"))
+            return "已验证手表应答；手表报告需要建立协议绑定。本次只查询状态，没有执行绑定或开放表盘操作。";
+        if (c.equals("LEGACY_GATT_BIND_RESUME_UNVERIFIED"))
+            return "已验证手表应答并读到已有协议绑定，但尚未验证本应用能接续该绑定。未改绑定、未开放表盘操作。";
+        if (c.equals("LEGACY_GATT_BIND_OWNER_UNCONFIRMED"))
+            return "已验证手表应答，但手表未确认已有绑定的归属。腕镜没有替换或清除原绑定。";
+        if (c.equals("LEGACY_GATT_BIND_REJECTED") || c.equals("LEGACY_GATT_BIND_REPLY_INVALID"))
+            return "已验证手表应答，但未能读取有效的旧式 BLE 绑定状态。未更改绑定，请保存连接日志。";
+        if (c.equals("LEGACY_GATT_APP_ENVELOPE_UNSUPPORTED"))
+            return "手表使用了尚未确认的旧式 BLE 应用封装。腕镜未切换认证或降低校验。";
         if (c.startsWith("LEGACY_BR_SECURE_BOND_REQUIRED"))
             return "此旧式连接需要已完成系统配对的安全经典蓝牙通道。请先确认蓝牙配对。";
         if (c.startsWith("LEGACY_NORMAL_AUTH_UNSUPPORTED") || c.startsWith("LEGACY_BR_LINK_UNSUPPORTED"))

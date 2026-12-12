@@ -8,8 +8,8 @@ import java.util.*;
 public final class LinkCapabilities {
     public int protocolVersion,sliceSize=1024,mtu=1024,intervalMs,authVersion,deviceSupportType,authAlgorithm,bondState,encryptMethod,authMode,authType;
     public byte[] serverNonce;
-    private boolean legacyBrShape;
-    private int legacyVersion;
+    private boolean legacyBrShape,legacyGattShape,supportTypeReported,bondFieldReported;
+    private int legacyVersion,authVersionBe16=-1,authParameterBytes;
     // 原生腕上助手 w0.A / <clinit>：请求顺序决定对应响应布尔值的顺序。
     // 服务 01 隐含存在，始终请求其命令行；它不属于 A。
     private static final byte[] SERVICES=ids("02030405060708090A0B0C0D0E0F101112131415161718191A1B1D202223242526272A2B2D2E3032333435");
@@ -38,15 +38,38 @@ public final class LinkCapabilities {
     private static int shortValue(List<TlvView.Part> p,int tag)throws IOException{TlvView.Part f=Wire.unique(p,tag);if(f==null||f.value.length!=2)throw new Core.Fault("LINK_PARAM_MISSING_OR_LENGTH");return(int)Core.number(f.value);}
     public static byte[] linkRequest()throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();for(int t:new int[]{1,2,3,4})b.write(Core.tlv(t,new byte[0]));return b.toByteArray();}
     public void parseLink(byte[] body)throws IOException{
-        legacyBrShape=false;legacyVersion=0;
+        legacyBrShape=legacyGattShape=false;legacyVersion=0;
         List<TlvView.Part> p=TlvView.decode(body);protocolVersion=byteValue(p,1,-1);sliceSize=shortValue(p,2);mtu=shortValue(p,3);intervalMs=shortValue(p,4);
         if(protocolVersion<0||sliceSize<16||sliceSize>32767||mtu<16||mtu>32767||intervalMs>1000)throw new Core.Fault("LINK_PARAM_RANGE_UNSUPPORTED");
-        // Lite 保持原来的版本读法。传统 BR 单独校验完整的 BE16，不能把未知版本截成已知版本。
+        // Lite 保持原来的版本读法。传统认证单独核对完整的 BE16，不能截断未知版本。
         TlvView.Part v=Wire.unique(p,5);authVersion=v!=null&&v.value.length>=2?v.value[1]&255:0;serverNonce=v!=null&&v.value.length>=18?Arrays.copyOfRange(v.value,2,18):null;
+        authParameterBytes=v==null?-1:v.value.length;
+        authVersionBe16=authParameterBytes>=2?((v.value[0]&255)<<8)|(v.value[1]&255):-1;
+        supportTypeReported=Wire.unique(p,7)!=null;bondFieldReported=Wire.unique(p,9)!=null;
         deviceSupportType=byteValue(p,7,0);authAlgorithm=byteValue(p,8,0);bondState=byteValue(p,9,0);encryptMethod=byteValue(p,0x0c,0);
         authMode=deviceSupportType==4?4:(deviceSupportType==1||deviceSupportType==2||deviceSupportType==3||deviceSupportType==8)?2:0;
-        legacyBrShape=authMode==0&&v!=null&&v.value.length==18&&plainBrLinkShape(p);
-        if(legacyBrShape)legacyVersion=((v.value[0]&255)<<8)|(v.value[1]&255);
+        legacyBrShape=authMode==0&&authParameterBytes==18&&plainBrLinkShape(p);
+        if(legacyBrShape)legacyVersion=authVersionBe16;
+        legacyGattShape=authMode==0&&!supportTypeReported&&authParameterBytes==18&&legacyGattLinkShape(p);
+    }
+    /** Initial GATT compatibility is restricted to the observed six-field template. */
+    private static boolean legacyGattLinkShape(List<TlvView.Part> fields){
+        if(fields.size()!=6)return false;
+        for(TlvView.Part field:fields){
+            if(field.tag==1||field.tag==9){if(field.value.length!=1)return false;}
+            else if(field.tag<2||field.tag>5)return false;
+        }
+        return true; // 1, 2, 3, 4, 5 and 9 are unique; required lengths for 2–5 are already checked.
+    }
+    public String authenticationProfileSummary(){
+        return "auth_mode="+authMode+" auth_version_be16="+(authVersionBe16<0?"unknown":String.valueOf(authVersionBe16))+
+                " auth_param_bytes="+authParameterBytes+" support_type_reported="+supportTypeReported+
+                " support_type="+deviceSupportType+" bond_tag_reported="+bondFieldReported+" legacy_gatt_shape="+legacyGattShape;
+    }
+    int legacyGattAuthVersion()throws IOException{
+        if(!legacyGattShape||serverNonce==null||serverNonce.length!=16)throw new Core.Fault("LEGACY_GATT_LINK_UNSUPPORTED");
+        if(authVersionBe16<1||authVersionBe16>3)throw new Core.Fault("LEGACY_GATT_VERSION_UNSUPPORTED_"+authVersionBe16);
+        return authVersionBe16;
     }
     /** 只匹配观察到的传统 BR 参数及显式的单字节零选择值；未知扩展不是回退依据。 */
     private static boolean plainBrLinkShape(List<TlvView.Part> fields){

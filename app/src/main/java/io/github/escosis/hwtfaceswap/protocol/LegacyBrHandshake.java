@@ -1,10 +1,7 @@
 package io.github.escosis.hwtfaceswap.protocol;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -26,7 +23,7 @@ public final class LegacyBrHandshake implements AutoCloseable {
     private final LinkCapabilities caps;
     private final int version;
     private Phase phase = Phase.NEW;
-    private byte[] expectedProof;
+    private final LegacyPeerProof proof = new LegacyPeerProof();
 
     public LegacyBrHandshake(long epoch, boolean secureBonded, LinkCapabilities caps,
                              List<TlvView.Part> status) throws IOException {
@@ -55,45 +52,13 @@ public final class LegacyBrHandshake implements AutoCloseable {
     /** Begin once; only the expected peer proof needs to live until the reply. */
     public byte[] start(SecureRandom random) throws IOException {
         if (phase != Phase.NEW) throw new Core.Fault("LEGACY_BR_AUTH_ALREADY_STARTED");
-        byte[] material = null, requestProof = null;
-        byte[] nonces = new byte[32], versionAndNonce = new byte[18], clientNonce = new byte[16];
         try {
-            material = HuaweiCrypto.normalBrProofMaterial(version);
-            random.nextBytes(clientNonce);
-            System.arraycopy(caps.serverNonce, 0, nonces, 0, 16);
-            System.arraycopy(clientNonce, 0, nonces, 16, 16);
-            versionAndNonce[0] = (byte) (version >>> 8);
-            versionAndNonce[1] = (byte) version;
-            System.arraycopy(clientNonce, 0, versionAndNonce, 2, 16);
-            requestProof = computeProof(material, nonces, 0x00);
-            expectedProof = computeProof(material, nonces, 0x10);
-            ByteArrayOutputStream request = new ByteArrayOutputStream(54);
-            request.write(Core.tlv(1, requestProof));
-            request.write(Core.tlv(2, versionAndNonce));
+            byte[] request = proof.request(version, caps.serverNonce, random);
             phase = Phase.LEGACY_AUTH;
-            return request.toByteArray();
+            return request;
         } catch (IOException | RuntimeException failure) {
             close();
             throw failure;
-        } finally {
-            wipe(material);
-            wipe(requestProof);
-            wipe(nonces);
-            wipe(versionAndNonce);
-            wipe(clientNonce);
-        }
-    }
-
-    private static byte[] computeProof(byte[] material, byte[] nonces, int direction) throws IOException {
-        byte[] domainKey = Arrays.copyOf(material, material.length + 2), inner = null;
-        domainKey[material.length] = 0x01;
-        domainKey[material.length + 1] = (byte) direction;
-        try {
-            inner = HuaweiCrypto.hmac(domainKey, nonces);
-            return HuaweiCrypto.hmac(inner, nonces);
-        } finally {
-            wipe(domainKey);
-            wipe(inner);
         }
     }
 
@@ -106,13 +71,7 @@ public final class LegacyBrHandshake implements AutoCloseable {
             byte[] next;
             switch (phase) {
                 case LEGACY_AUTH:
-                    TlvView.Part proof = Wire.unique(fields, 1);
-                    if (proof == null || proof.value.length != 32) throw new Core.Fault("LEGACY_BR_PROOF_MISSING_OR_LENGTH");
-                    if (expectedProof == null || !MessageDigest.isEqual(expectedProof, proof.value)) {
-                        throw new Core.Fault("LEGACY_BR_PROOF_MISMATCH");
-                    }
-                    wipe(expectedProof);
-                    expectedProof = null;
+                    proof.verify(fields, "LEGACY_BR");
                     next = WristInitialization.productRequest();
                     phase = Phase.LEGACY_PRODUCT;
                     return next;
@@ -162,11 +121,8 @@ public final class LegacyBrHandshake implements AutoCloseable {
         if (result != null && result != 0 && result != 100000) throw new Core.Fault(failure);
     }
 
-    private static void wipe(byte[] value) { if (value != null) Arrays.fill(value, (byte) 0); }
-
     @Override public void close() {
         phase = Phase.CLOSED;
-        wipe(expectedProof);
-        expectedProof = null;
+        proof.close();
     }
 }

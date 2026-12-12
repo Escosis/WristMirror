@@ -6,7 +6,7 @@ plugins {
 }
 
 // 内部版本号：主版本 × 10000 + 次版本 × 100 + 修订版本。
-val appVersionName = "1.2.2-beta1"
+val appVersionName = "1.2.2"
 val baseVersion = appVersionName.substringBefore("-")
 val isPreRelease = appVersionName != baseVersion
 val appVersionParts = baseVersion.split('.').map(String::toInt)

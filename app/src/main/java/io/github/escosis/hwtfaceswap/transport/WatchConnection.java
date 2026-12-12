@@ -34,10 +34,11 @@ public final class WatchConnection implements LinkChannel.Listener {
     private final Context context;private final SecureStore store;private final SafeLog log;private final SecureRandom random=new SecureRandom();private final HandlerThread thread=new HandlerThread("gt7-protocol");private final Handler actor;
     private Listener listener;private LinkChannel channel;private FrameCodec.Decoder decoder=new FrameCodec.Decoder();private LinkCapabilities caps=new LinkCapabilities();private CryptoSession cipher;private IsoAuth iso;private LiteAuth lite;
     private LegacyBrHandshake legacyBr;
+    private LegacyGattProbe legacyGatt;
     private volatile WatchfaceSession watchfaceSession;
     // Local ingress fence only: a response buffered before its request cannot own the new phase.
-    private volatile long watchfaceSendRevision;
-    private long modernListSent;
+    private volatile long requestSendRevision;
+    private long modernListSent,legacyGattRequestSent;
     private final long[] classicControlSent = new long[7];
     private long classicFileInfoSent,classicFirstChunkSent;
     private volatile long epoch;private volatile boolean ready;private volatile String phase="IDLE";private volatile String address="";private String huaweiId="";private boolean ble,usedSavedKey;private byte[] selfId,pin,stored;private int rebindCount;private long deadline;private BroadcastReceiver bondReceiver;private long legacyCounter;
@@ -106,8 +107,12 @@ public final class WatchConnection implements LinkChannel.Listener {
     private void disconnectActor(){userStopped=true;autoRetry=0;long closingEpoch=epoch;closeLocal();epoch++;stage("IDLE","连接已断开",0);if(listener!=null){listener.onPin(false,"");listener.onClosed(closingEpoch,"USER_DISCONNECTED");}}
     public void onOpen(long own,String name){actor.post(()->{if(own!=epoch||store.removals().blocked(address))return;try{try{deviceName=WristInitialization.boundedDeviceName(name);}catch(IOException ignored){deviceName="HUAWEI Watch";}log.deviceContext(deviceName,null);stage("LINK_PARAMS","读取链路参数",15000);sendPlain(1,1,LinkCapabilities.linkRequest());}catch(IOException e){fail(Core.code(e));}});}
     public void onFailure(long own,String error){actor.post(()->{if(own==epoch&&!store.removals().blocked(address))fail(error);});}
-    public void onBytes(long own,byte[] bytes){final long ingress=watchfaceSendRevision;final byte[] data=bytes.clone();actor.post(()->{if(own!=epoch||store.removals().blocked(address))return;try{int before=decoder.errors();List<FrameCodec.Packet> packets=decoder.receive(data,SystemClock.elapsedRealtime(),ingress);if(decoder.errors()!=before)log.record("FRAME_INVALID","reason="+decoder.lastError()+" count="+decoder.errors());if(decoder.errors()>16)throw new Core.Fault("TOO_MANY_INVALID_FRAMES");for(FrameCodec.Packet p:packets){if(own!=epoch)return;byte[] body=p.body();
-                 if(legacyBr!=null){
+    public void onBytes(long own,byte[] bytes){final long ingress=requestSendRevision;final byte[] data=bytes.clone();actor.post(()->{if(own!=epoch||store.removals().blocked(address))return;try{int before=decoder.errors();List<FrameCodec.Packet> packets=decoder.receive(data,SystemClock.elapsedRealtime(),ingress);if(decoder.errors()!=before)log.record("FRAME_INVALID","reason="+decoder.lastError()+" count="+decoder.errors());if(decoder.errors()>16)throw new Core.Fault("TOO_MANY_INVALID_FRAMES");for(FrameCodec.Packet p:packets){if(own!=epoch)return;byte[] body=p.body();
+                 if(legacyGatt!=null){
+                      handleLegacyGatt(own,p.ingressStamp,p.service,p.command,body);
+                      continue;
+                  }
+                  if(legacyBr!=null){
                      if(legacyBr.ready(own))handleClassicWatchface(own,p.ingressStamp,p.service,p.command,body);
                      else handleLegacyBr(own,p.service,p.command,body);
                      continue;
@@ -168,7 +173,13 @@ public final class WatchConnection implements LinkChannel.Listener {
     private static boolean knownBusinessPacket(int service,int command){return Wire.businessPacket(service,command);}
     private static String safeNumberObservation(List<TlvView.Part> fields,int tag){try{return String.valueOf(Wire.number(fields,tag));}catch(IOException ignored){return "invalid";}}
     private void handle(long own,int service,int command,byte[] body,List<TlvView.Part> fields,boolean encrypted)throws IOException{
-        if(service==1&&command==1&&phase.equals("LINK_PARAMS")){caps.parseLink(body);stage("DEVICE_STATUS","读取预认证状态",15000);sendPlain(1,0x16,Core.tlv(1,new byte[0]));return;}
+        if(service==1&&command==1&&phase.equals("LINK_PARAMS")){
+            caps.parseLink(body);
+            log.record("LINK_AUTH_PROFILE","transport="+(ble?"gatt":"rfcomm_secure")+" "+caps.authenticationProfileSummary());
+            if(ble&&caps.authMode==0){startLegacyGatt(own);return;}
+            stage("DEVICE_STATUS","读取预认证状态",15000);
+            sendPlain(1,0x16,Core.tlv(1,new byte[0]));return;
+        }
         if(service==1&&command==0x16&&phase.equals("DEVICE_STATUS")){
             Long error=Wire.number(fields,0x7f),observed=Wire.number(fields,1);
             long status=DeviceStatusPolicy.status(observed);
@@ -218,6 +229,46 @@ public final class WatchConnection implements LinkChannel.Listener {
         }
         if(sessionVerified&&service==initService&&command==initCommand){handleInitReply(body,fields);return;}
         if(ready&&listener!=null)listener.onPacket(epoch,service,command,body,encrypted);
+    }
+    private void startLegacyGatt(long own)throws IOException{
+        if(!(channel instanceof GattChannel)||own!=epoch)throw new Core.Fault("LEGACY_GATT_LINK_UNSUPPORTED");
+        LegacyGattProbe probe=new LegacyGattProbe(own,caps);legacyGatt=probe;
+        byte[] request=probe.start(random);
+        log.record("LEGACY_GATT_SELECTED","version="+probe.version()+" status_request_skipped=true probe_only=true");
+        sendLegacyGatt(own,probe,request);
+    }
+    private void sendLegacyGatt(long own,LegacyGattProbe probe,byte[] request)throws IOException{
+        try{
+            if(own!=epoch||legacyGatt!=probe)return;
+            LegacyGattProbe.Phase next=probe.phase();
+            if(!(channel instanceof GattChannel)||!probe.expects(own,LegacyGattProbe.SERVICE,next.command))throw new Core.Fault("LEGACY_GATT_PHASE_INVALID");
+            stage(next.name(),next==LegacyGattProbe.Phase.LEGACY_GATT_AUTH?"验证旧式 BLE 对端应答":"只读取旧式 BLE 绑定状态",15000);
+            if(own!=epoch||legacyGatt!=probe)return;
+            legacyGattRequestSent=requestSendRevision+1;requestSendRevision=legacyGattRequestSent;
+            sendPlain(LegacyGattProbe.SERVICE,next.command,request);
+        }finally{Arrays.fill(request,(byte)0);}
+    }
+    private void handleLegacyGatt(long own,long ingress,int service,int command,byte[] body)throws IOException{
+        LegacyGattProbe probe=legacyGatt;
+        if(!(channel instanceof GattChannel)||!probe.expects(own,service,command)||legacyGattRequestSent==0||ingress<legacyGattRequestSent){
+            log.packet(true,service,command,body.length,null,false,"envelope_checked=false dispatch=legacy_gatt_unowned_dropped");return;
+        }
+        List<TlvView.Part> fields=TlvView.decode(body);
+        log.packet(true,service,command,body.length,fields,false,"dispatch=legacy_gatt_probe");
+        if(probe.phase()==LegacyGattProbe.Phase.LEGACY_GATT_AUTH){
+            probe.verifyPeer(own,fields);
+            Arrays.fill(caps.serverNonce,(byte)0);caps.serverNonce=null;
+            log.record("LEGACY_GATT_PEER_PROOF_VERIFIED","version="+probe.version()+" binding_verified=false app_session_verified=false");
+            String local=store.virtualMac(address).replace(":","");
+            if(!local.matches("[0-9A-Fa-f]{12}"))throw new Core.Fault("LEGACY_GATT_LOCAL_ID_INVALID");
+            sendLegacyGatt(own,probe,probe.bindingQuery(own,local.substring(6)));
+        }else{
+            log.record("LEGACY_GATT_BIND_STATUS_OBSERVED","status="+safeNumberObservation(fields,1)+" info="+safeNumberObservation(fields,2)+
+                    " binding_protocol="+safeNumberObservation(fields,4)+" error="+safeNumberObservation(fields,0x7f)+
+                    " write_binding=false app_session_verified=false");
+            // Do not turn a remote bind flag into evidence that this app owns the binding.
+            fail(probe.observeBinding(own,fields));
+        }
     }
     private boolean secureBondedRfcomm()throws IOException{
         try{return channel instanceof RfcommChannel&&((RfcommChannel)channel).isSecureBonded();}
@@ -298,12 +349,12 @@ public final class WatchConnection implements LinkChannel.Listener {
         return required>0&&ingress>=required;
     }
     private void markClassicRequest(int service,int command){
-        long revision=watchfaceSendRevision+1;
+        long revision=requestSendRevision+1;
         if(service==0x27&&command!=5)classicControlSent[command]=revision;
         else if(service==FileTransfer.SERVICE&&command==2){classicFileInfoSent=revision;classicFirstChunkSent=0;}
         else if(service==FileTransfer.SERVICE&&command==6&&classicFirstChunkSent==0)classicFirstChunkSent=revision;
         else return;
-        watchfaceSendRevision=revision;
+        requestSendRevision=revision;
     }
     /** 名称、固件、序列号、型号独立校验；只在同一已验证连接完成初始化后公开。 */
     private void observeProductInfo(long own,List<TlvView.Part> fields){
@@ -477,7 +528,7 @@ public final class WatchConnection implements LinkChannel.Listener {
         }else{
             log.packet(false,service,command,body.length,fields,encrypt);
             if(encrypt&&service==0x27&&command==2){
-                modernListSent=watchfaceSendRevision+1;watchfaceSendRevision=modernListSent;
+                modernListSent=requestSendRevision+1;requestSendRevision=modernListSent;
             }
             channel.send(frames,caps.mtu,caps.intervalMs);
         }
@@ -534,5 +585,5 @@ public final class WatchConnection implements LinkChannel.Listener {
             try{open(false);}catch(SecurityException e){fail("BLUETOOTH_PERMISSION_REQUIRED");}catch(IOException e){fail(Core.code(e));}
         },delay);
     }
-    private void closeLocal(){unregisterBond();ready=false;watchfaceSession=null;Arrays.fill(classicControlSent,0);classicFileInfoSent=classicFirstChunkSent=modernListSent=0;sessionVerified=false;initService=initCommand=nextInit=-1;auxiliaryPending.clear();telemetry=null;observedFirmware=publishedFirmware=observedModel=publishedModel=null;stageSerial++;if(channel!=null)channel.close();channel=null;if(cipher!=null)cipher.close();cipher=null;if(iso!=null)iso.close();iso=null;if(lite!=null)lite.close();lite=null;if(legacyBr!=null)legacyBr.close();legacyBr=null;for(byte[] b:new byte[][]{stored,selfId,pin,caps.serverNonce})if(b!=null)Arrays.fill(b,(byte)0);stored=null;selfId=null;pin=null;caps.serverNonce=null;decoder.clear();}
+    private void closeLocal(){unregisterBond();ready=false;watchfaceSession=null;Arrays.fill(classicControlSent,0);classicFileInfoSent=classicFirstChunkSent=modernListSent=legacyGattRequestSent=0;sessionVerified=false;initService=initCommand=nextInit=-1;auxiliaryPending.clear();telemetry=null;observedFirmware=publishedFirmware=observedModel=publishedModel=null;stageSerial++;if(channel!=null)channel.close();channel=null;if(cipher!=null)cipher.close();cipher=null;if(iso!=null)iso.close();iso=null;if(lite!=null)lite.close();lite=null;if(legacyBr!=null)legacyBr.close();legacyBr=null;if(legacyGatt!=null)legacyGatt.close();legacyGatt=null;for(byte[] b:new byte[][]{stored,selfId,pin,caps.serverNonce})if(b!=null)Arrays.fill(b,(byte)0);stored=null;selfId=null;pin=null;caps.serverNonce=null;decoder.clear();}
 }

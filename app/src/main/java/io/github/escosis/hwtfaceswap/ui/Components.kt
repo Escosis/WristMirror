@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,6 +42,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -48,12 +50,18 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.takeOrElse
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
@@ -234,7 +242,41 @@ internal fun ActionButton(
         minHeight = ButtonDefaults.MinHeight,
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
     ) {
-        Text(text = text.uiText(), style = MiuixTheme.textStyles.button)
+        FittedButtonText(text.uiText(), MiuixTheme.textStyles.button)
+    }
+}
+
+/**
+ * 放得下时完全沿用原样式与高度；只有实际宽度不足才按比例缩小字号，始终保持单行。
+ * 无界约束或无法测量时退回原样式，不改变原本不会换行的设备上的表现。
+ */
+@Composable
+private fun FittedButtonText(text: String, style: TextStyle) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val base = style.fontSize.takeOrElse { 14.sp }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val bounded = constraints.hasBoundedWidth
+        val available = with(density) { maxWidth.toPx() }
+        val fontSize = remember(text, style, available, bounded) {
+            val floor = maxOf(10.5f, base.value * 0.7f)
+            if (!bounded || available <= 0f || base.value <= floor) base
+            else {
+                val natural = measurer.measure(
+                    AnnotatedString(text), style = style, maxLines = 1, softWrap = false,
+                ).size.width
+                if (natural <= 0 || natural <= available) base
+                else TextUnit(maxOf(floor, base.value * (available / natural)), TextUnitType.Sp)
+            }
+        }
+        Text(
+            text = text,
+            style = style,
+            fontSize = fontSize,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+        )
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -66,6 +67,7 @@ import io.github.escosis.hwtfaceswap.FaceItem
 import io.github.escosis.hwtfaceswap.SourceInfo
 import io.github.escosis.hwtfaceswap.protocol.PayloadKinds
 import io.github.escosis.hwtfaceswap.UiPolicy
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -74,6 +76,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // Referential snapshots also replace equal-valued objects, so old callbacks cannot retain a new
 // actions/context owner merely because its equals() implementation says the objects are equal.
+// 表盘列表前的固定项为文件卡片、列表标题；结果卡只在有操作时插入。
+private const val FIRST_FACE_ITEM_INDEX = 2
+
 private class FacesScreenRenderFrame(
     val state: AppUiState,
     val actions: AppActions,
@@ -142,6 +147,18 @@ internal fun FacesScreen(
     }
     val listState = rememberLazyListState()
     val expansionScroll = rememberCardExpansionScroll(listState)
+    val scope = rememberCoroutineScope()
+    // 只滚到第一条表盘卡片；是否可操作仍由该卡片按当前状态独立判定。
+    val guideToFaceList: (FacePageGuide) -> Unit = { guide ->
+        if (guide == FacePageGuide.REPLACE_SELECT) {
+            val firstFace = if (pageOperationCardVisible(host.state().operation)) FIRST_FACE_ITEM_INDEX + 1 else FIRST_FACE_ITEM_INDEX
+            scope.launch {
+                expansionScroll.cancelAll()
+                listState.animateScrollToItem(firstFace)
+            }
+            Toast.makeText(context, "展开目标表盘的信息，再点击「替换」即可替换安装", Toast.LENGTH_LONG).show()
+        }
+    }
     // Validation only cancels invalid in-flight intents; refresh/name/state updates never create one.
     LaunchedEffect(renderFrame) { expansionScroll.validate() }
     // 只随同一连接的刷新开始触发一次；型号回显、进度等普通重组不会重复提示。
@@ -212,7 +229,7 @@ internal fun FacesScreen(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                FacePageActions(state, actions, host, onPickHwt)
+                FacePageActions(state, actions, host, onPickHwt, guideToFaceList)
             }
         }
         if (pageOperationCardVisible(state.operation)) {

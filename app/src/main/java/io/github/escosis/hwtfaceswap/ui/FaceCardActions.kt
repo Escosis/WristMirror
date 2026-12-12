@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -133,30 +134,111 @@ private fun Context.faceUiActivity(): Activity? {
 }
 
 @Composable
-internal fun FacePageActions(state: AppUiState, actions: AppActions, host: FaceActionHost, onPickHwt: () -> Unit) {
+internal fun FacePageActions(
+    state: AppUiState,
+    actions: AppActions,
+    host: FaceActionHost,
+    onPickHwt: () -> Unit,
+    onGuide: (FacePageGuide) -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FacePageActionButton(
                 "选择 HWT", FacePageAction.CHOOSE_HWT,
                 state, actions, host, onPickHwt, Modifier.weight(1f),
             )
-            FacePageActionButton(
-                "清除导入缓存", FacePageAction.CLEAR_IMPORT_CACHE,
-                state, actions, host, onPickHwt, Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // 刷新与清除缓存互换位置；两者仍各占一半，点击条件不变。
             FacePageActionButton(
                 if (state.listRefreshing) "正在刷新" else "刷新列表", FacePageAction.REFRESH,
                 state, actions, host, onPickHwt, Modifier.weight(1f),
             )
+        }
+        Spacer(Modifier.height(12.dp))
+        FacePageActionButton(
+            "清除导入缓存", FacePageAction.CLEAR_IMPORT_CACHE,
+            state, actions, host, onPickHwt, Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        // 与「HWT 文件」标题同一字号和字重。
+        Text(
+            "安装方式",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onBackground,
+            modifier = Modifier.semantics { heading() },
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FacePageActionButton(
-                "尝试直接安装", FacePageAction.DIRECT_INSTALL,
+                "直接安装", FacePageAction.DIRECT_INSTALL,
                 state, actions, host, onPickHwt, Modifier.weight(1f),
+            )
+            FacePageGuideButton(
+                "替换安装", state, actions, host, onGuide, Modifier.weight(1f),
             )
         }
     }
+}
+
+/** 替换入口只做本地引导；目标选择和确认仍走各表盘卡片原有的替换流程。 */
+@Composable
+private fun FacePageGuideButton(
+    text: String,
+    state: AppUiState,
+    actions: AppActions,
+    host: FaceActionHost,
+    onGuide: (FacePageGuide) -> Unit,
+    modifier: Modifier,
+) {
+    val hasTargets = state.connected && state.faces.any { it.selectable }
+    val reason = when {
+        state.introductionPending -> "请先阅读并确认使用说明"
+        state.connecting || !state.connected -> "请先前往设备页连接手表"
+        state.quarantine -> "请重新连接后刷新表盘列表"
+        state.listRefreshing -> "正在刷新表盘列表，请稍候"
+        state.source == null -> "请先选择 HWT 文件"
+        !state.listReady || !state.listComplete -> "请刷新表盘列表后再替换"
+        else -> null
+    }
+    val enabled = reason == null && hasTargets
+    val frame = FaceCardGuardFrame.capture(state)
+    // 与直接安装一致：未选 HWT 即禁用；其余条件在点击时重新核对同一连接与列表。
+    val guardCurrent: () -> Boolean = {
+        reason == null && host.state().connected && host.state().source != null &&
+            host.state().faces.any { it.selectable }
+    }
+    // 禁用提示只核对控件归属；若把资格写进 intent，禁用时就永远弹不出原因。
+    val interaction = rememberFaceUiInteraction(
+        frame, host, actions, intentCurrent = { true },
+    )
+    ActionButton(
+        text = text,
+        modifier = modifier.then(interaction.modifier).semantics {
+            (reason ?: "当前没有可替换的表盘".takeIf { !hasTargets })?.let { stateDescription = it }
+        },
+        enabled = enabled,
+        onClick = {
+            val latest = host.state()
+            val still = FaceCardGuardFrame.capture(latest) == frame && guardCurrent()
+            if (still && interaction.guard().allowsInteraction) onGuide(FacePageGuide.REPLACE_SELECT)
+        },
+        disabledHint = {
+            // 提示文案按点击时状态重算，避免用渲染快照里的旧原因误导用户。
+            val latest = host.state()
+            val latestReason = when {
+                latest.introductionPending -> "请先阅读并确认使用说明"
+                latest.connecting || !latest.connected -> "请先前往设备页连接手表"
+                latest.quarantine -> "请重新连接后刷新表盘列表"
+                latest.listRefreshing -> "正在刷新表盘列表，请稍候"
+                latest.source == null -> "请先选择 HWT 文件"
+                !latest.listReady || !latest.listComplete -> "请刷新表盘列表后再替换"
+                latest.faces.none { it.selectable } -> "当前没有可替换的表盘"
+                else -> reason
+            }
+            if (latestReason != null && interaction.guard().allowsInteraction)
+                Toast.makeText(interaction.context, latestReason, Toast.LENGTH_SHORT).show()
+        },
+    )
 }
 
 @Composable

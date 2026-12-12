@@ -22,6 +22,9 @@ internal enum class FaceCardAction(val label: String) {
 
 internal enum class FacePageAction { REFRESH, CHOOSE_HWT, CLEAR_IMPORT_CACHE, DIRECT_INSTALL }
 
+/** 本地导航动作：只滚动并提示，不发送任何手表指令，也不进入 FacePageAction 的设备动作路径。 */
+internal enum class FacePageGuide { REPLACE_SELECT }
+
 internal data class FaceCardDisabledReason(val key: String, val message: String)
 
 /** 只冻结实际影响入口资格的界面上下文，不把名称回显或进度文本当作目标。 */
