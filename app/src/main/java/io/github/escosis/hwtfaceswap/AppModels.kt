@@ -9,6 +9,7 @@ data class NearbyWatch(
     val bonded: Boolean,
     val rssi: Int? = null,
     val transport: String = "经典蓝牙",
+    /** 仅名称启发式，决定默认分组；不代表认证或表盘能力。 */
     val likelyHuawei: Boolean = true,
 ) {
     val addressLabel: String get() = address.ifBlank { "地址未提供" }

@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.List;
 
-/** Old BTSDK BLE route: verify the peer, then read binding status without changing any binding. */
+/** 旧式 BLE：先验证对端证明，再只读查询绑定状态。 */
 public final class LegacyGattProbe implements AutoCloseable {
     public static final int SERVICE = 1;
     public enum Phase {
@@ -59,7 +59,7 @@ public final class LegacyGattProbe implements AutoCloseable {
         }
     }
 
-    /** Old BTSDK 01/0F BLE request; the six characters identify this app, not an imported credential. */
+    /** 01/0F 请求；六位标识由本应用生成，不读取其他应用凭据。 */
     public byte[] bindingQuery(long owner, String localIdentity) throws IOException {
         if (owner != epoch || phase != Phase.PEER_VERIFIED) throw new Core.Fault("LEGACY_GATT_PROOF_REQUIRED");
         if (localIdentity == null || !localIdentity.matches("[0-9A-Fa-f]{6}")) throw new Core.Fault("LEGACY_GATT_LOCAL_ID_INVALID");
@@ -74,12 +74,12 @@ public final class LegacyGattProbe implements AutoCloseable {
         return out.toByteArray();
     }
 
-    /** One observation is not proof of a usable phone/app binding. No branch sends 01/0E. */
+    /** 单次观察不证明绑定可用；任何分支都不发送 01/0E。 */
     public String observeBinding(long owner, List<TlvView.Part> fields) throws IOException {
         if (!expects(owner, SERVICE, 0x0f)) throw new Core.Fault("LEGACY_GATT_REPLY_UNOWNED");
         try {
             requireUnwrapped(fields);
-            // Old lsr.c/b rejects the error field, even if its value looks like another route's success code.
+            // 出现错误字段即视为拒绝，不按其值当作成功。
             if (Wire.unique(fields, 0x7f) != null) throw new Core.Fault("LEGACY_GATT_BIND_REJECTED");
             Long status = Wire.number(fields, 1), info = Wire.number(fields, 2);
             if (status == null || (status != 0 && status != 1)) throw new Core.Fault("LEGACY_GATT_BIND_REPLY_INVALID");

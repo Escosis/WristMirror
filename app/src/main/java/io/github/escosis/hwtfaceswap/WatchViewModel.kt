@@ -610,7 +610,10 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
         mutable.update { it.copy(scanning = true, statusMessage = "搜索附近设备及已有系统配对") }
         scanner.start(object : WatchScanner.Listener {
             override fun onItems(items: MutableList<WatchScanner.Item>?) {
-                val result = items.orEmpty().map { NearbyWatch(it.address, it.name, it.bonded, it.rssi, if(it.bleOnly) "低功耗蓝牙" else "经典蓝牙") }
+                val result = items.orEmpty().map {
+                    NearbyWatch(it.address, it.name, it.bonded, it.rssi, if(it.bleOnly) "低功耗蓝牙" else "经典蓝牙",
+                        likelyHuawei = it.likelyWatch)
+                }
                 main.post { if(!closed && scanGeneration == generation) mutable.update { it.copy(devices = result) } }
             }
             override fun onStopped(reason: String) { main.post { if(!closed && scanGeneration == generation) mutable.update { it.copy(scanning = false, statusMessage = reason) } } }

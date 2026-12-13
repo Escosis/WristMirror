@@ -404,10 +404,10 @@ public final class WatchConnection implements LinkChannel.Listener {
         // 先识别错误字段和控制回执，再解析 01 字段正文。
         // 在认证封装层规范合法结束字节，认证证明校验仍由原状态机完成。
         try(IsoReplyHandler.Result reply=IsoReplyHandler.apply(iso,fields)) {
-        if(reply.kind==IsoReplyHandler.Kind.PEER_REJECTED){peerRejected();return;}
+        if(reply.kind==IsoReplyHandler.Kind.PEER_REJECTED){log.record("ISO_PEER_ERROR","error_code="+reply.peerCode+" header_reject=true saved_key="+usedSavedKey+" operation="+iso.operation()+" stage="+iso.expectedStage()+" no_secret_logged=true");peerRejected();return;}
         if(reply.kind==IsoReplyHandler.Kind.CONTROL_COMPLETION){log.record("ISO_CONTROL_COMPLETION","operation="+iso.operation()+" tag1_json_parsed=false initialized=false");byte[] candidate=reply.candidate();if(candidate==null){byte[] learned=store.authKey(address);if(learned==null)throw new Core.Fault("ISO_PAIR_SECRET_NOT_STORED");try{startIso(false,learned);}finally{Arrays.fill(learned,(byte)0);}}else{try{activateCandidate(candidate);}finally{Arrays.fill(candidate,(byte)0);}}return;}
         saveLearnedSecret();stage("ISO_AUTH","验证 ISO 阶段 "+iso.expectedStage(),15000);if(reply.next!=null)sendPlain(1,0x28,iso.requestTlv(reply.next));
-        }catch(IsoAuth.PeerError e){saveLearnedSecret();peerRejected();}catch(IOException e){saveLearnedSecret();throw e;}
+        }catch(IsoAuth.PeerError e){saveLearnedSecret();log.record("ISO_PEER_ERROR","error_code="+e.errorCode+" saved_key="+usedSavedKey+" operation="+iso.operation()+" stage="+iso.expectedStage()+" no_secret_logged=true");peerRejected();}catch(IOException e){saveLearnedSecret();throw e;}
     }
     private void saveLearnedSecret()throws IOException{if(iso==null)return;byte[] learned=iso.learnedSecret();if(learned!=null)try{store.saveAuthKey(address,learned);}finally{Arrays.fill(learned,(byte)0);}}
     private void peerRejected()throws IOException{if(iso.operation()==2&&usedSavedKey&&rebindCount==0){stage("REBIND_CONFIRM","设备拒绝已存协议凭据，可重新绑定",120000);if(listener!=null)listener.onRebind("设备拒绝保存的协议密钥。重新绑定可能改变手表与其他应用的连接关系，是否继续？");}else throw new Core.Fault("ISO_PEER_ERROR");}

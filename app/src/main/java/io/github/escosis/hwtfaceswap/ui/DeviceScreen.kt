@@ -50,6 +50,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -81,6 +82,9 @@ internal fun DeviceScreen(
     onConnect: (NearbyWatch, String) -> Unit,
     onOpenFaces: () -> Unit,
     onWindowExpandedChange: (Boolean) -> Unit = {},
+    onOpenDiscovery: () -> Unit = {},
+    pendingDiscoveryPick: NearbyWatch? = null,
+    onConsumeDiscoveryPick: () -> Unit = {},
     scrollModifier: Modifier = Modifier,
 ) {
     var dialog by remember { mutableStateOf<DeviceDialog?>(null) }
@@ -88,13 +92,14 @@ internal fun DeviceScreen(
     var pendingWindow by remember { mutableStateOf<PendingDeviceWindow?>(null) }
     var selectionRequest by remember { mutableStateOf<DeviceSelectionRequest?>(null) }
     var historyIdConnectRequest by remember { mutableStateOf<HistoryIdConnectRequest?>(null) }
-    var query by remember { mutableStateOf("") }
     val latestState by rememberUpdatedState(state)
     val latestContext by rememberUpdatedState(LocalContext.current)
     val latestActions by rememberUpdatedState(actions)
     val latestOnScan by rememberUpdatedState(onScan)
     val latestOnConnect by rememberUpdatedState(onConnect)
     val latestOnOpenFaces by rememberUpdatedState(onOpenFaces)
+    val latestOnOpenDiscovery by rememberUpdatedState(onOpenDiscovery)
+    val latestOnConsumeDiscoveryPick by rememberUpdatedState(onConsumeDiscoveryPick)
     val callbackOwner = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
     val dialogEpoch = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val focusManager = LocalFocusManager.current
@@ -156,7 +161,6 @@ internal fun DeviceScreen(
         historyIdConnectRequest = null
         exitingDialog = retain
         dialogEpoch.incrementAndGet()
-        if (opened?.window == DeviceWindow.DISCOVERY && latestState.scanning) latestActions.stopScan()
         focusManager.clearFocus()
         keyboardController?.hide()
     }
@@ -241,12 +245,11 @@ internal fun DeviceScreen(
             canRetainDeviceWindow(expected.source, current, callbackOwner.get()) && canSelectWatch(current) &&
             (current.connectionFormRevision == expected.observedRevision || current.connectionFormRevision == expected.expectedRevision)
 
+    // 「添加设备」现在打开独立页面；这里只做资格核对，不再创建发现弹窗。
     fun openDiscovery() {
         if (!callbackOwner.get() || !canSelectWatch(latestState)) return
         closeDialog()
-        query = ""
-        dialog = newDialog(DeviceWindow.DISCOVERY)
-        latestOnScan()
+        latestOnOpenDiscovery()
     }
 
     fun openSelectedWindow(window: DeviceWindow, expectedAddress: String) {
@@ -320,6 +323,18 @@ internal fun DeviceScreen(
         latestActions.selectDevice(device)
         latestActions.setHuaweiId(enteredId)
         latestOnConnect(device, enteredId)
+    }
+
+    LaunchedEffect(pendingDiscoveryPick) {
+        val chosen = pendingDiscoveryPick ?: return@LaunchedEffect
+        val current = latestState
+        if (!callbackOwner.get() || !canSelectWatch(current) || UiPolicy.isUnpairTarget(current, chosen.address)) {
+            latestOnConsumeDiscoveryPick()
+            return@LaunchedEffect
+        }
+        // chooseWatch 只接受本次扫描或历史中的地址，随后仍走原有选择与华为 ID 配置。
+        chooseWatch(chosen, reconnect = false)
+        latestOnConsumeDiscoveryPick()
     }
 
     LaunchedEffect(selectionRequest, state.selectedDeviceAddress, state.connectionFormRevision, state.connectionEpoch,
@@ -524,22 +539,7 @@ internal fun DeviceScreen(
         val show = isCurrentWindow(dialogToRender, state)
         val handoff = pendingWindow?.takeIf { effectivePending && it.afterExit == dialogToRender }
         when (dialogToRender.window) {
-            DeviceWindow.DISCOVERY -> DiscoveryDialog(
-                state = state,
-                query = query,
-                show = show,
-                incarnation = dialogToRender.epoch,
-                onQueryChange = { if (isCurrentWindow(dialogToRender)) query = it },
-                onScan = {
-                    if (isCurrentWindow(dialogToRender)) {
-                        if (latestState.scanning) latestActions.stopScan()
-                        else if (canSelectWatch(latestState)) latestOnScan()
-                    }
-                },
-                onChoose = { chooseWatch(it, reconnect = false, expectedWindow = dialogToRender) },
-                onDismiss = { if (isCurrentWindow(dialogToRender)) closeDialog(animateExit = true) },
-                onDismissFinished = { finishDialogExit(dialogToRender) },
-            )
+            DeviceWindow.DISCOVERY -> Unit // 独立发现页替代原弹窗；旧枚举仍保留供既有窗口守卫使用
             DeviceWindow.HUAWEI_ID -> {
                 val address = dialogToRender.address
                 if (address != null) HuaweiIdDialog(
@@ -830,109 +830,3 @@ private fun HistoryWatchPreference(device: NearbyWatch, summary: String, enabled
     }
 }
 
-@Composable
-private fun WatchPreference(device: NearbyWatch, summary: String, enabled: Boolean, onClick: () -> Unit) {
-    ArrowPreference(
-        title = device.name.ifBlank { "未命名手表" }.uiText(),
-        summary = summary,
-        startAction = { IconTile(WatchIcons.Watch) },
-        bottomAction = { DeviceAddress(device.address) },
-        enabled = enabled,
-        onClick = onClick,
-    )
-}
-
-private data class DiscoveryPresentation(
-    val devices: List<NearbyWatch>,
-    val selectedAddress: String?,
-    val scanning: Boolean,
-    val canSelect: Boolean,
-    val query: String,
-)
-
-@Composable
-private fun DiscoveryDialog(
-    state: AppUiState,
-    query: String,
-    show: Boolean,
-    incarnation: Long,
-    onQueryChange: (String) -> Unit,
-    onScan: () -> Unit,
-    onChoose: (NearbyWatch) -> Unit,
-    onDismiss: () -> Unit,
-    onDismissFinished: () -> Unit,
-) {
-    // 不保留 AppUiState（其中含选中设备 ID）；正常关闭时只冻结最后非敏感展示。
-    val currentPresentation = DiscoveryPresentation(state.devices, state.selectedDeviceAddress, state.scanning, canSelectWatch(state), query)
-    var lastPresentation by remember(incarnation) { mutableStateOf(currentPresentation) }
-    SideEffect { if (show) lastPresentation = currentPresentation }
-    val presentation = if (show) currentPresentation else lastPresentation
-    val filter = presentation.query.trim()
-    val visibleDevices = presentation.devices.filter {
-        filter.isBlank() || it.name.contains(filter, ignoreCase = true) || it.address.contains(filter, ignoreCase = true)
-    }
-    WindowDialog(show = show, title = "添加设备", onDismissRequest = onDismiss, onDismissFinished = onDismissFinished) {
-        val dismiss = LocalDismissState.current
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "search") {
-                MiuixField(
-                    value = presentation.query,
-                    onValueChange = onQueryChange,
-                    label = "设备名称或蓝牙地址",
-                    leadingIcon = {
-                        Icon(WatchIcons.Search, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    },
-                )
-                Spacer(Modifier.height(12.dp))
-                ActionButton(
-                    text = if (presentation.scanning) "停止搜索" else "搜索附近手表",
-                    onClick = onScan,
-                    modifier = Modifier.fillMaxWidth(),
-                    primary = !presentation.scanning,
-                    enabled = presentation.scanning || presentation.canSelect,
-                )
-                Spacer(Modifier.height(10.dp))
-                MutedText(if (presentation.scanning) "正在搜索，点击设备即可配置并连接。" else "选择一个手表，为它配置华为 ID。")
-            }
-            if (visibleDevices.isEmpty()) {
-                item(key = "empty") {
-                    SectionCard {
-                        Text(
-                            when {
-                                filter.isNotBlank() && presentation.devices.isNotEmpty() -> "没有匹配设备"
-                                presentation.scanning -> "正在寻找你的手表"
-                                else -> "还没有发现设备"
-                            },
-                            style = MiuixTheme.textStyles.headline1,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        MutedText(
-                            if (filter.isNotBlank() && presentation.devices.isNotEmpty()) "试试其他名称或清空筛选内容。"
-                            else "让手表靠近手机并开启蓝牙，保持设备可被发现。",
-                        )
-                    }
-                }
-            } else {
-                items(visibleDevices, key = { it.address }) { device ->
-                    Card(Modifier.fillMaxWidth()) {
-                        WatchPreference(
-                            device = device,
-                            summary = when {
-                                device.address.equals(presentation.selectedAddress, true) -> "已选择，点击配置华为 ID"
-                                device.bonded -> "已配对，点击选择并配置华为 ID"
-                                else -> "点击选择并配置华为 ID"
-                            },
-                            enabled = presentation.canSelect,
-                            onClick = { onChoose(device) },
-                        )
-                    }
-                }
-            }
-            item(key = "close") { ActionButton("关闭", onClick = { dismiss?.invoke() }, modifier = Modifier.fillMaxWidth()) }
-        }
-    }
-}

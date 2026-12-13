@@ -55,6 +55,32 @@ internal object WatchIcons {
     val Expand = outline("Expand") {
         moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f)
     }
+    val Refresh = outline("Refresh") {
+        moveTo(19.5f, 12f)
+        curveTo(19.5f, 16.14f, 16.14f, 19.5f, 12f, 19.5f)
+        curveTo(7.86f, 19.5f, 4.5f, 16.14f, 4.5f, 12f)
+        curveTo(4.5f, 7.86f, 7.86f, 4.5f, 12f, 4.5f)
+        curveTo(14.45f, 4.5f, 16.68f, 5.68f, 18.1f, 7.5f)
+        moveTo(18.5f, 3.6f); lineTo(18.1f, 7.6f); lineTo(14.1f, 7.2f)
+    }
+    val MoreCircle = solid("MoreCircle") {
+        moveTo(6.5f, 12f); curveTo(6.5f, 13.1f, 5.6f, 14f, 4.5f, 14f)
+        curveTo(3.4f, 14f, 2.5f, 13.1f, 2.5f, 12f)
+        curveTo(2.5f, 10.9f, 3.4f, 10f, 4.5f, 10f)
+        curveTo(5.6f, 10f, 6.5f, 10.9f, 6.5f, 12f); close()
+        moveTo(14f, 12f); curveTo(14f, 13.1f, 13.1f, 14f, 12f, 14f)
+        curveTo(10.9f, 14f, 10f, 13.1f, 10f, 12f)
+        curveTo(10f, 10.9f, 10.9f, 10f, 12f, 10f)
+        curveTo(13.1f, 10f, 14f, 10.9f, 14f, 12f); close()
+        moveTo(21.5f, 12f); curveTo(21.5f, 13.1f, 20.6f, 14f, 19.5f, 14f)
+        curveTo(18.4f, 14f, 17.5f, 13.1f, 17.5f, 12f)
+        curveTo(17.5f, 10.9f, 18.4f, 10f, 19.5f, 10f)
+        curveTo(20.6f, 10f, 21.5f, 10.9f, 21.5f, 12f); close()
+    }
+    private fun solid(name: String, block: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.Black), pathBuilder = block)
+        }.build()
     private fun outline(name: String, block: PathBuilder.() -> Unit): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
             path(

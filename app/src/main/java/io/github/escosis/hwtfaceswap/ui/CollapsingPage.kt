@@ -1,6 +1,7 @@
 package io.github.escosis.hwtfaceswap.ui
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
@@ -24,6 +25,9 @@ internal fun CollapsingPage(
     title: String,
     fullscreen: Boolean = false,
     navigationIcon: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+    bottomContent: @Composable () -> Unit = {},
+    scrollingBottomContent: (@Composable (Float) -> Unit)? = null,
     content: @Composable (PaddingValues, Modifier) -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
@@ -34,11 +38,12 @@ internal fun CollapsingPage(
             TopAppBar(
                 title = title,
                 navigationIcon = navigationIcon,
+                actions = actions,
+                bottomContent = { scrollingBottomContent?.invoke(scrollBehavior.state.collapsedFraction) ?: bottomContent() },
                 scrollBehavior = scrollBehavior,
             )
         },
-        // 分页的菜单由最外层 Scaffold 承载，避免预加载页重复绘制同一弹层。
-        popupHost = {},
+        // 使用 Scaffold 默认弹层宿主，供顶部栏的 Miuix 菜单呈现与处理点击。
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(sides),
     ) { insets ->
         content(insets, Modifier.nestedScroll(scrollBehavior.nestedScrollConnection))

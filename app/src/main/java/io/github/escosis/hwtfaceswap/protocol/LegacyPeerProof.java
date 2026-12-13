@@ -7,7 +7,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
 
-/** Traditional 01/13 challenge/response only; never creates an application session key. */
+/** 仅处理 01/13 挑战应答，不产生会话密钥。 */
 final class LegacyPeerProof implements AutoCloseable {
     private byte[] expected;
     private boolean used;

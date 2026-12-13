@@ -372,7 +372,7 @@ internal fun EmptyCard(title: String, message: String, icon: ImageVector = Watch
         ) {
             IconTile(icon, size = 56, highlighted = false)
             Text(title.uiText(), fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            MutedText(message)
+            if (message.isNotBlank()) MutedText(message)
         }
     }
 }

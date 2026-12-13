@@ -11,9 +11,13 @@ import java.util.*;
 
 /** 用户主动触发的有界经典蓝牙与 BLE 扫描，同时列出已配对设备；不修改配对关系。 */
 public final class WatchScanner {
-    public static final class Item {public final String address,name;public final boolean bonded,bleOnly;public final Integer rssi;Item(String a,String n,boolean b,boolean le,Integer r){address=a;name=n;bonded=b;bleOnly=le;rssi=r;}}
+    /** likelyWatch 仅为名称判断，决定默认分组。 */
+    public static final class Item {public final String address,name;public final boolean bonded,bleOnly,likelyWatch;public final Integer rssi;
+        Item(String a,String n,boolean b,boolean le,Integer r,boolean watch){address=a;name=n;bonded=b;bleOnly=le;rssi=r;likelyWatch=watch;}}
     public interface Listener {void onItems(List<Item> items);void onStopped(String reason);}
     private final Context context;private final BluetoothAdapter adapter;private final Handler main=new Handler(Looper.getMainLooper());private final LinkedHashMap<String,Item> items=new LinkedHashMap<>();
+    /** 单次扫描保留的设备上限。 */
+    static final int MAX_ITEMS=200;
     private Listener listener;private boolean active,registered;private long serial;
     public WatchScanner(Context c){context=c.getApplicationContext();BluetoothManager m=(BluetoothManager)context.getSystemService(Context.BLUETOOTH_SERVICE);adapter=m==null?null:m.getAdapter();}
     public static String[] permissions(){return Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION};}
@@ -22,23 +26,29 @@ public final class WatchScanner {
     @SuppressLint("MissingPermission") public void start(Listener callback){stop();listener=callback;if(!hasPermissions()){callback.onStopped("BLUETOOTH_PERMISSION_REQUIRED");return;}if(adapter==null||!adapter.isEnabled()){callback.onStopped("BLUETOOTH_DISABLED");return;}active=true;long token=++serial;items.clear();
         try{for(BluetoothDevice d:adapter.getBondedDevices())add(d,null,null);IntentFilter f=new IntentFilter();f.addAction(BluetoothDevice.ACTION_FOUND);f.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);if(Build.VERSION.SDK_INT>=33)context.registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);else context.registerReceiver(receiver,f);registered=true;adapter.startDiscovery();BluetoothLeScanner le=adapter.getBluetoothLeScanner();if(le!=null)le.startScan(Collections.emptyList(),new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scan);main.postDelayed(()->{if(active&&serial==token){stop();callback.onStopped("扫描完成");}},12000L);}catch(SecurityException e){stop();callback.onStopped("BLUETOOTH_PERMISSION_REQUIRED");}catch(RuntimeException e){stop();callback.onStopped("SCAN_FAILED");}}
 
-    /** 只决定是否在扫描列表中显示：覆盖腕连 3.5 的名称关键词，保留原有中文匹配。 */
-    static String candidateName(String cachedName,String discoveredName){
-        String name=cachedName==null||cachedName.trim().isEmpty()?discoveredName:cachedName;
-        if(name==null)return null;
+    /** 名称是否像手表；只用于分组，不丢弃设备。 */
+    static boolean looksLikeWatch(String name){
+        if(name==null)return false;
         String low=name.toLowerCase(Locale.ROOT);
-        boolean matches=low.contains("huawei")||low.contains("honor")||low.contains("watch")||
+        return low.contains("huawei")||low.contains("honor")||low.contains("watch")||
                 low.contains("band")||low.contains("gt")||low.contains("fit")||low.contains("movement")||
                 low.contains("ultimate")||low.contains("华为")||low.contains("荣耀");
-        return matches?name:null;
+    }
+    static String displayName(String cachedName,String discoveredName){
+        String name=cachedName==null||cachedName.trim().isEmpty()?discoveredName:cachedName;
+        return name==null?null:name.trim();
     }
     @SuppressLint("MissingPermission") private void add(BluetoothDevice d,String discoveredName,Integer rssi){
         if(!active||d==null)return;
         try{
-            String name=candidateName(d.getName(),discoveredName);
-            if(name==null)return;
+            String discovered=displayName(d.getName(),discoveredName);
+            String name=discovered==null?"未命名设备":discovered;
+            // 配对状态与名称判断相互独立。
             String address=d.getAddress();
-            items.put(address,new Item(address,name.length()>80?name.substring(0,80):name,d.getBondState()==BluetoothDevice.BOND_BONDED,d.getType()==BluetoothDevice.DEVICE_TYPE_LE,rssi));
+            if(items.size()>=MAX_ITEMS&&!items.containsKey(address))return;
+            items.put(address,new Item(address,name.length()>80?name.substring(0,80):name,
+                    d.getBondState()==BluetoothDevice.BOND_BONDED,d.getType()==BluetoothDevice.DEVICE_TYPE_LE,rssi,
+                    looksLikeWatch(discovered)));
             if(listener!=null)listener.onItems(Collections.unmodifiableList(new ArrayList<>(items.values())));
         }catch(SecurityException ignored){}
     }
