@@ -194,12 +194,30 @@ public final class Wire {
         public Set<String> partialInventoryIds() {
             if (unknownEntries != 0 || hasOverlongText()) return null;
             Set<String> ids = new HashSet<String>();
-            for (TlvView.Face face : faces) if (!observedFace(face) || !ids.add(resourceIdKey(face.id))) return null;
+            for (TlvView.Face face : faces) {
+                if (!observedFace(face)) return null;
+                ids.add(resourceIdKey(face.id));
+            }
             for (IncompleteFace entry : incompleteEntries) {
                 if (entry.representedWithEmptyVersion) continue;
-                if (entry.observedId == null || entry.missingId || !ids.add(resourceIdKey(entry.observedId))) return null;
+                if (entry.observedId == null || entry.missingId) return null;
+                ids.add(resourceIdKey(entry.observedId));
             }
             return Collections.unmodifiableSet(ids);
+        }
+        /** 重复身份仅影响对应目标，不影响占用集合。 */
+        public Set<String> ambiguousIds() {
+            Set<String> seen = new HashSet<String>(), duplicates = new HashSet<String>();
+            for (TlvView.Face face : faces) {
+                String key = resourceIdKey(face.id);
+                if (!seen.add(key)) duplicates.add(key);
+            }
+            for (IncompleteFace entry : incompleteEntries) {
+                if (entry.representedWithEmptyVersion || entry.observedId == null) continue;
+                String key = resourceIdKey(entry.observedId);
+                if (!seen.add(key)) duplicates.add(key);
+            }
+            return Collections.unmodifiableSet(duplicates);
         }
         /** Counts current markers not represented in faces; -1 means at least one is unknown. */
         public int incompleteCurrentCount() {

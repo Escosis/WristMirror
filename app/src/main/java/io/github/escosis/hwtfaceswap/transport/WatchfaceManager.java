@@ -108,7 +108,7 @@ public final class WatchfaceManager {
     private final Map<String,String> names=new HashMap<>();
     private long listAt,listEpoch,serial;
     private boolean listComplete;
-    private Set<String> occupiedIds=Collections.emptySet();
+    private Set<String> occupiedIds=Collections.emptySet(),ambiguousIds=Collections.emptySet();
     private long parametersRequestedEpoch = -1;
     private long classicParametersPendingEpoch = -1;
     private Query query;
@@ -122,10 +122,10 @@ public final class WatchfaceManager {
     public boolean reconnectRequired(long expectedEpoch){return reconnectEpoch==expectedEpoch;}
     private static final class ListObservation {
         final long at,epoch; final boolean usable,complete;
-        final Set<String> occupiedIds;
-        ListObservation(long at,long epoch,boolean usable,boolean complete,Set<String> occupiedIds){this.at=at;this.epoch=epoch;this.usable=usable;this.complete=complete;this.occupiedIds=occupiedIds;}
+        final Set<String> occupiedIds,ambiguousIds;
+        ListObservation(long at,long epoch,boolean usable,boolean complete,Set<String> occupiedIds,Set<String> ambiguousIds){this.at=at;this.epoch=epoch;this.usable=usable;this.complete=complete;this.occupiedIds=occupiedIds;this.ambiguousIds=ambiguousIds;}
     }
-    private volatile ListObservation observation=new ListObservation(0,0,false,false,Collections.emptySet());
+    private volatile ListObservation observation=new ListObservation(0,0,false,false,Collections.emptySet(),Collections.emptySet());
     public WatchfaceManager(WatchConnection connection,SafeLog log){this.connection=connection;this.log=log;}
     public void setListener(Listener listener){this.listener=listener;}
     public boolean busy(){return busy||preDelete!=null;}
@@ -142,6 +142,10 @@ public final class WatchfaceManager {
     public boolean inventoryComplete(long expectedEpoch){ListObservation o=observation;return o.complete&&fresh(o,expectedEpoch,REPLACEMENT_LIST_AGE);}
     /** null 表示不能分配 ID；空集合仅表示已收到可核对的空列表。 */
     public Set<String> occupiedFaceIds(long expectedEpoch){ListObservation o=observation;return fresh(o,expectedEpoch,REPLACEMENT_LIST_AGE)?o.occupiedIds:null;}
+    public boolean targetIdUnique(long expectedEpoch,String id){
+        ListObservation o=observation;
+        return id!=null&&fresh(o,expectedEpoch,REPLACEMENT_LIST_AGE)&&!o.ambiguousIds.contains(Wire.resourceIdKey(id));
+    }
     private abstract static class Op {
         final String id,version; final long epoch,started=SystemClock.elapsedRealtime();long finished;int listQueries;boolean encryptedProof;
         Op(String i,String v,long e){id=i;version=v;epoch=e;}
@@ -203,7 +207,7 @@ public final class WatchfaceManager {
         if(epoch!=connection.epoch()||!connection.watchfacesReady())return;
         if(active!=null){if(active.epoch==epoch)return;retire(active,"CONNECTION_REPLACED");}
         preparationFailed(preDelete,"DELETE_CONNECTION_CHANGED",false);
-        cancelNames();summaryOwner=null;shownReplacementRequest=null;shownDeletionRequest=null;shownActivationRequest=null;reconnectEpoch=-1;latest=Collections.emptyList();names.clear();occupiedIds=Collections.emptySet();listComplete=false;listAt=0;listEpoch=epoch;query=null;preDelete=null;busy=false;classicParametersPendingEpoch=-1;refreshActor();
+        cancelNames();summaryOwner=null;shownReplacementRequest=null;shownDeletionRequest=null;shownActivationRequest=null;reconnectEpoch=-1;latest=Collections.emptyList();names.clear();occupiedIds=Collections.emptySet();ambiguousIds=Collections.emptySet();listComplete=false;listAt=0;listEpoch=epoch;query=null;preDelete=null;busy=false;classicParametersPendingEpoch=-1;refreshActor();
     });}
     public void closed(long closedEpoch,String reason){connection.execute(()->{
         if(namesRun!=null&&namesRun.epoch==closedEpoch)cancelNames();
@@ -250,7 +254,7 @@ public final class WatchfaceManager {
     private void publishFaces(){
         long own=connection.epoch(),age=SystemClock.elapsedRealtime()-listAt;
         boolean fresh=listAt!=0&&listEpoch==own&&age>=0&&age<=REPLACEMENT_LIST_AGE&&query==null&&connection.watchfacesReady()&&!reconnectRequired(own);
-        observation=new ListObservation(listAt,listEpoch,fresh,listComplete,occupiedIds);
+        observation=new ListObservation(listAt,listEpoch,fresh,listComplete,occupiedIds,ambiguousIds);
         if(listener!=null){
             listener.onRefreshing(query!=null&&query.epoch==own,own);
             boolean sameSession=listEpoch==own;
@@ -309,6 +313,7 @@ public final class WatchfaceManager {
         long age=SystemClock.elapsedRealtime()-listAt;
         if(listAt==0||listEpoch!=epoch||age<0||age>maxAge||query!=null)throw new Core.Fault("FRESH_DEVICE_LIST_REQUIRED");
         int count=0;String key=Wire.resourceIdKey(face.id);
+        if(ambiguousIds.contains(key))throw new Core.Fault("SELECTED_ID_NOT_UNIQUE");
         for(TlvView.Face x:latest)if(key.equals(Wire.resourceIdKey(x.id))){
             count++;
             // 归一化仅供冲突检测；实际目标的 ID、版本及观测来源仍须原样相同。
@@ -718,6 +723,7 @@ public final class WatchfaceManager {
         Set<String> listedKeys=new HashSet<>();for(TlvView.Face f:faces)if(f.extendedIdBytes==0)listedKeys.add(f.id+"_"+f.version);
         names.keySet().retainAll(listedKeys);
         for(Wire.IncompleteFace entry:parsed.incompleteEntries)log.record("LIST_ENTRY_INCOMPLETE",entry.summary()+" version_guessed=false");
+        ambiguousIds=parsed.ambiguousIds();
         boolean overlong=parsed.hasOverlongText();
         listComplete=parsed.complete()&&parsed.unknownEntries==0;
         Set<String> ids=null;
@@ -747,7 +753,7 @@ public final class WatchfaceManager {
         }
         if(!listComplete){
             log.record("LIST_INCOMPLETE","valid_entries="+faces.size()+" incomplete_entries="+parsed.incompleteEntries.size()+
-                    " all_ids_accounted=true complete_targets_usable=true incomplete_ids_reserved=true connection_preserved=true");
+                    " all_ids_accounted=true complete_targets_usable=true incomplete_ids_reserved=true ambiguous_ids="+ambiguousIds.size()+" connection_preserved=true");
         }
         observeCompletedDirectList(parsed,epoch);
         if(q.preparation!=null&&preDelete==q.preparation){
@@ -756,11 +762,15 @@ public final class WatchfaceManager {
                 if(p.epoch!=epoch)throw new Core.Fault("DELETE_CONNECTION_CHANGED");
                 TlvView.Face requested=null;int count=0;String key=Wire.resourceIdKey(p.id);
                 for(TlvView.Face f:faces)if(key.equals(Wire.resourceIdKey(f.id))){requested=f;count++;}
-                if(count!=1||requested==null||!p.id.equals(requested.id)||!p.version.equals(requested.version)||!FacePolicy.canDelete(requested)||
+                if(ambiguousIds.contains(key)||count!=1||requested==null||!p.id.equals(requested.id)||!p.version.equals(requested.version)||!FacePolicy.canDelete(requested)||
                     (p.requested!=null&&(p.requested.emptyVersionObserved!=requested.emptyVersionObserved||!Objects.equals(p.requested.type,requested.type)||
                         !Objects.equals(p.requested.expandType,requested.expandType))))throw new Core.Fault("DELETE_PREPARATION_CHANGED");
                 preparationReady(p,requested);
             }catch(IOException e){preparationFailed(p,Core.code(e),false);throw e;}
+        }
+        if(q.op!=null&&q.op==active&&ambiguousIds.contains(Wire.resourceIdKey(q.op.id))){
+            failActive("SELECTED_ID_NOT_UNIQUE",null);
+            return;
         }
         if(q.op!=null&&q.op==active){Op op=q.op;if(op instanceof Replace){
             Replace r=(Replace)op;if(r.direct())r.directState.list(faces,q.generation,true);else r.state.list(faces,q.generation,true);show(r);finish(r);

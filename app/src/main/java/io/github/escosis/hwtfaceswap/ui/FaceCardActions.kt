@@ -197,7 +197,7 @@ private fun FacePageGuideButton(
         state.quarantine -> "请重新连接后刷新表盘列表"
         state.listRefreshing -> "正在刷新表盘列表，请稍候"
         state.source == null -> "请先选择 HWT 文件"
-        !state.listReady || !state.listComplete -> "请刷新表盘列表后再替换"
+        !state.listReady -> "请刷新表盘列表后再替换"
         else -> null
     }
     val enabled = reason == null && hasTargets
@@ -231,7 +231,7 @@ private fun FacePageGuideButton(
                 latest.quarantine -> "请重新连接后刷新表盘列表"
                 latest.listRefreshing -> "正在刷新表盘列表，请稍候"
                 latest.source == null -> "请先选择 HWT 文件"
-                !latest.listReady || !latest.listComplete -> "请刷新表盘列表后再替换"
+                !latest.listReady -> "请刷新表盘列表后再替换"
                 latest.faces.none { it.selectable } -> "当前没有可替换的表盘"
                 else -> reason
             }

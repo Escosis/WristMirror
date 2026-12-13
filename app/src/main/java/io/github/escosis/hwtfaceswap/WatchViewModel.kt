@@ -350,8 +350,12 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
             credentialEpoch = s.epoch
             restoreHuaweiId(address)
         }
-        val faces = s.faces.map { f -> FaceItem(f.id, f.version, f.type ?: 0, f.expandType, s.names["${f.id}_${f.version}"],
-            FacePolicy.current(f), FacePolicy.eligible(f), FacePolicy.kind(f), activatable = FacePolicy.canActivate(f), deletable = FacePolicy.canDelete(f)) }
+        val faces = s.faces.map { f ->
+            val unique = runtime.watchfaces.targetIdUnique(s.epoch, f.id)
+            FaceItem(f.id, f.version, f.type ?: 0, f.expandType, s.names["${f.id}_${f.version}"],
+                FacePolicy.current(f), unique && FacePolicy.eligible(f), FacePolicy.kind(f),
+                activatable = unique && FacePolicy.canActivate(f), deletable = unique && FacePolicy.canDelete(f))
+        }
         val queuedStart = startingOperation
         val replacement = replacementDialog(s)
         val deletion = deletionDialog(s)
