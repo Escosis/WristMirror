@@ -61,6 +61,7 @@ public final class LinkCapabilities {
         }
         return true; // 1, 2, 3, 4, 5 and 9 are unique; required lengths for 2–5 are already checked.
     }
+    public boolean legacyLiteV1(){return authMode==2&&authVersionBe16==1&&authParameterBytes==18;}
     public String authenticationProfileSummary(){
         return "auth_mode="+authMode+" auth_version_be16="+(authVersionBe16<0?"unknown":String.valueOf(authVersionBe16))+
                 " auth_param_bytes="+authParameterBytes+" support_type_reported="+supportTypeReported+

@@ -79,6 +79,10 @@ public final class ConnectionRecovery {
     public static String describe(String code) {
         String c = code == null ? "" : code.trim();
         String cause = cause(c);
+        if (c.equals("GATT_TIMEOUT_CONNECT")) return "BLE 连接未在 20 秒内建立。请确认手表可连接，并退出其他占用连接的应用。";
+        if (c.equals("GATT_TIMEOUT_SERVICES")) return "BLE 已连接，但未收到服务发现结果。请保存日志后重试。";
+        if (c.equals("GATT_TIMEOUT_CCCD")) return "BLE 服务已找到，但未收到通知订阅确认。尚未开始手表认证，请保存日志。";
+        if (c.equals("GATT_CONNECTION_CLOSED")) return "BLE 连接被关闭或系统返回连接错误。具体状态码见诊断日志。";
         if ("LINK_READ_FAILED".equals(cause) || "LINK_STREAM_ENDED".equals(cause))
             return "通讯通道读取中断或数据流结束，具体原因尚未确认。符合条件时最多自动恢复两次；若仍失败，请保存日志后再连接。";
         if ("LINK_OPEN_FAILED".equals(cause))

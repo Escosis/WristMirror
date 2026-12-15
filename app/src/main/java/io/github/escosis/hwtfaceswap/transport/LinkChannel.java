@@ -9,6 +9,7 @@ public interface LinkChannel {
         void onOpen(long epoch,String name);
         void onBytes(long epoch,byte[] bytes);
         void onFailure(long epoch,String error);
+        default void onTransportEvent(long epoch,String event,String metadata) {}
     }
     void connect();
     void send(List<byte[]> frames,int peerMtu,int intervalMs)throws IOException;
