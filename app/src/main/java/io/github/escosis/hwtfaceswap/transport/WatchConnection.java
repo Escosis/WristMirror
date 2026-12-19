@@ -82,7 +82,7 @@ public final class WatchConnection implements LinkChannel.Listener {
     private void connectActor(String mac,boolean bleOnly,String account){rebindCount=0;savedKeyRejections=0;userStopped=false;autoRetry=0;address=mac;ble=bleOnly;try{huaweiId=account==null||account.trim().isEmpty()?store.huaweiId(mac):account.trim();if(huaweiId.isEmpty())throw new Core.Fault("HUAWEI_INTERNAL_ID_REQUIRED");if(huaweiId.getBytes(StandardCharsets.UTF_8).length>128)throw new Core.Fault("HUAWEI_INTERNAL_ID_TOO_LONG");store.saveHuaweiId(mac,huaweiId);open(false);}catch(SecurityException e){fail("BLUETOOTH_PERMISSION_REQUIRED");}catch(IOException e){fail(Core.code(e));}}
     @SuppressLint("MissingPermission") private void open(boolean rebinding)throws IOException{
         store.removals().requireUsable(address);
-        final long closingEpoch=epoch;final boolean hadChannel=channel!=null||ready;closeLocal();if(hadChannel&&listener!=null)listener.onClosed(closingEpoch,"CONNECTION_REPLACED");epoch++;ready=false;log.deviceContext(null,null);telemetry=new DeviceTelemetry.ProbeOwner(epoch);legacyCounter=0;caps=new LinkCapabilities();decoder=new FrameCodec.Decoder();usedSavedKey=false;
+        final long closingEpoch=epoch;final boolean hadChannel=channel!=null||ready;closeLocal();if(hadChannel&&listener!=null)listener.onClosed(closingEpoch,"CONNECTION_REPLACED");epoch++;ready=false;log.deviceContext(null,null,null);telemetry=new DeviceTelemetry.ProbeOwner(epoch);legacyCounter=0;caps=new LinkCapabilities();decoder=new FrameCodec.Decoder();usedSavedKey=false;
         BluetoothManager manager=(BluetoothManager)context.getSystemService(Context.BLUETOOTH_SERVICE);BluetoothAdapter adapter=manager==null?null:manager.getAdapter();if(adapter==null||!adapter.isEnabled())throw new Core.Fault("BLUETOOTH_DISABLED");BluetoothDevice device;
         try{device=adapter.getRemoteDevice(address);}catch(IllegalArgumentException e){throw new Core.Fault("DEVICE_ADDRESS_INVALID");}
         final long own=epoch;final String ownAddress=address;stage("CONNECTING",rebinding?"重新进行协议绑定":"正在打开手表通讯通道",ble?60000:20000);tick(own);
@@ -106,7 +106,7 @@ public final class WatchConnection implements LinkChannel.Listener {
         if(listener!=null){listener.onPin(false,"");listener.onClosed(closingEpoch,"DEVICE_UNPAIR_PENDING");}
     }
     private void disconnectActor(){userStopped=true;autoRetry=0;long closingEpoch=epoch;closeLocal();epoch++;stage("IDLE","连接已断开",0);if(listener!=null){listener.onPin(false,"");listener.onClosed(closingEpoch,"USER_DISCONNECTED");}}
-    public void onOpen(long own,String name){actor.post(()->{if(own!=epoch||store.removals().blocked(address))return;try{try{deviceName=WristInitialization.boundedDeviceName(name);}catch(IOException ignored){deviceName="HUAWEI Watch";}log.deviceContext(deviceName,null);stage("LINK_PARAMS","读取链路参数",15000);sendPlain(1,1,LinkCapabilities.linkRequest());}catch(IOException e){fail(Core.code(e));}});}
+    public void onOpen(long own,String name){actor.post(()->{if(own!=epoch||store.removals().blocked(address))return;try{try{deviceName=WristInitialization.boundedDeviceName(name);}catch(IOException ignored){deviceName="HUAWEI Watch";}log.deviceContext(deviceName,null,null);stage("LINK_PARAMS","读取链路参数",15000);sendPlain(1,1,LinkCapabilities.linkRequest());}catch(IOException e){fail(Core.code(e));}});}
     public void onTransportEvent(long own,String event,String metadata){actor.post(()->{
         if(own!=epoch||store.removals().blocked(address))return;
         log.record(event,metadata);
@@ -232,14 +232,16 @@ public final class WatchConnection implements LinkChannel.Listener {
         }
         if(service==1&&command==3&&phase.equals("COMMAND_CAPS")){checkInitHeader(fields,"COMMAND_CAPABILITIES_REJECTED");caps.parseCommands(body);afterCaps();return;}
         if(cipher!=null&&DeviceTelemetry.matches(service,command)){
-            // 电量明文只用于已发查询，不单独证明会话可用。
-            if(!encrypted&&(service!=DeviceTelemetry.CONFIG_SERVICE||command!=DeviceTelemetry.BATTERY_COMMAND)){log.record("DEVICE_STATS_UNAVAILABLE","service="+service+" command="+command+" encrypted=false ready_gate=false");return;}
+            // 旧 Lite 设备的产品信息可能明文回复；仅在已验真并安全配对时放行，字段校验不变。
+            boolean plainProductInfo=service==DeviceInfo.SERVICE&&command==DeviceInfo.PRODUCT_COMMAND&&
+                    PlainServiceReplyPolicy.allows(caps.legacyLiteV1(),litePeerVerified,secureBondedRfcomm());
+            if(!encrypted&&!plainProductInfo&&(service!=DeviceTelemetry.CONFIG_SERVICE||command!=DeviceTelemetry.BATTERY_COMMAND)){log.record("DEVICE_STATS_UNAVAILABLE","service="+service+" command="+command+" encrypted=false ready_gate=false");return;}
             if(own!=epoch||telemetry==null||!telemetry.complete(own,service,command)){log.record("DEVICE_STATS_UNOWNED_REPLY","service="+service+" command="+command+" published=false");return;}
             try{
                 checkInitHeader(fields,"DEVICE_STATS_REJECTED");
                 if(service==DeviceInfo.SERVICE&&command==DeviceInfo.PRODUCT_COMMAND)observeProductInfo(own,fields);
                 else{telemetry.observe(own,DeviceTelemetry.parse(service,command,fields));publishDeviceInformation(own);}
-                log.record("DEVICE_STATS_REPLY","service="+service+" command="+command+" encrypted="+encrypted+" ready_gate=false");
+                log.record("DEVICE_STATS_REPLY","service="+service+" command="+command+" encrypted="+encrypted+" ready_gate=false"+(!encrypted&&plainProductInfo?" plaintext_product_info=true":""));
             }catch(IOException e){log.record("DEVICE_STATS_UNAVAILABLE","service="+service+" command="+command+" code="+Core.code(e)+" ready_gate=false");}return;
         }
         if(cipher!=null&&service==1&&auxiliaryPending.remove(command)){
@@ -393,7 +395,7 @@ public final class WatchConnection implements LinkChannel.Listener {
     }
     private void publishDeviceInformation(long own){
         if(!deviceInformationReady(own))return;
-        log.deviceContext(deviceName,observedFirmware);
+        log.deviceContext(deviceName,observedModel,observedFirmware);
         if(observedFirmware!=null&&!observedFirmware.equals(publishedFirmware)){
             publishedFirmware=observedFirmware; // 回调前标记，防止重入重复公开。
             log.record("DEVICE_INFO_OBSERVED","来源=01/07 字段=07 固件有效=true");listener.onDeviceInfo(own,observedFirmware);

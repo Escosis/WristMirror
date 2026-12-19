@@ -197,6 +197,15 @@ private fun homeDeviceModel(state: AppUiState): String? {
     } else null
 }
 
+/** 分辨率与型号、序列号一样按明确 MAC 持久保存。 */
+private fun homeResolution(state: AppUiState): Pair<Int, Int>? {
+    val address = homeMacAddress(state) ?: return null
+    val cached = state.savedDevices.firstOrNull { it.address.equals(address, ignoreCase = true) }
+    if (cached?.width != null && cached.height != null) return cached.width to cached.height
+    return if (state.connected && homeCanonicalAddress(state.deviceAddress) == address && state.width != null && state.height != null)
+        state.width to state.height else null
+}
+
 /** 序列号与型号一样属于明确 MAC 的首个缓存；连接状态变化不清空或借用其他设备标识。 */
 private fun homeSerialNumber(state: AppUiState): String? {
     val address = homeMacAddress(state) ?: return null
@@ -224,18 +233,18 @@ private fun homeInfoRows(state: AppUiState): List<Triple<String, String, String?
     val model = homeDeviceModel(state)
     val serial = homeSerialNumber(state)
     val firmware = homeKnownText(state.firmware)
-    val resolution = if (state.width != null && state.height != null) "${state.width} × ${state.height}" else null
+    val resolution = homeResolution(state)?.let { "${it.first} × ${it.second}" }
     val battery = state.batteryPercent?.takeIf { it in 0..100 }?.let { "$it%" }
     val freeMemory = state.freeMemoryBytes?.takeIf { it > 0L }?.let(::homeMemoryText)
     return listOf(
         Triple("型号代码", model ?: "未知", model),
         Triple("蓝牙地址（MAC）", address ?: "未知", address),
         Triple("序列号", serial ?: "未知", serial),
-        Triple("固件版本", firmware ?: "未知", firmware),
         Triple("表盘分辨率", resolution ?: "未知", resolution),
+        Triple("固件版本", firmware ?: "未知", firmware),
         Triple("电量", battery ?: "未知", battery),
         Triple("剩余内存", freeMemory ?: "未知", freeMemory),
-    ).map { if (state.connected || it.first == "蓝牙地址（MAC）" || it.first == "型号代码" || it.first == "序列号") it else Triple(it.first, "未知", null) }
+    ).map { if (state.connected || it.first == "蓝牙地址（MAC）" || it.first == "型号代码" || it.first == "序列号" || it.first == "表盘分辨率" || it.first == "固件版本") it else Triple(it.first, "未知", null) }
 }
 
 /** 复制必须对应当前显示的同一地址、选择和连接代次；MAC、已知型号与序列号不要求仍处于连接状态。 */
@@ -245,7 +254,7 @@ private fun homeCopyValue(rendered: AppUiState, current: AppUiState, label: Stri
         homeCanonicalAddress(rendered.selectedDeviceAddress) != homeCanonicalAddress(current.selectedDeviceAddress) ||
         homeMacAddress(rendered) != homeMacAddress(current)
     ) return null
-    if (label != "蓝牙地址（MAC）" && label != "型号代码" && label != "序列号" && (!rendered.connected || !current.connected)) return null
+    if (label != "蓝牙地址（MAC）" && label != "型号代码" && label != "序列号" && label != "表盘分辨率" && label != "固件版本" && (!rendered.connected || !current.connected)) return null
     val latestValue = homeInfoRows(current).firstOrNull { it.first == label }?.third
     return latestValue?.takeIf { it == renderedValue }
 }
@@ -272,8 +281,8 @@ private fun HomeDeviceInfoCard(state: AppUiState) {
             R.drawable.ic_code,
             R.drawable.ic_bluetooth_connect,
             R.drawable.ic_tag,
-            R.drawable.ic_developer_board,
             R.drawable.ic_aspect_ratio,
+            R.drawable.ic_developer_board,
             R.drawable.ic_battery_full,
             R.drawable.ic_storage,
         )

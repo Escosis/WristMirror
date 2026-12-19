@@ -36,7 +36,7 @@ class SavedWatchStore(context: Context) {
                 val transport = when (parts[1]) { "BLE" -> "低功耗蓝牙"; "RFCOMM" -> "经典蓝牙"; else -> continue }
                 val connectedAt = parts[2].toLongOrNull()?.takeIf { it > 0L } ?: continue
                 val name = runCatching { String(Base64.getDecoder().decode(parts[3]), Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= MAX_NAME_CHARS } ?: continue
-                if (seen.add(address)) add(SavedWatch(address, name, transport, connectedAt, cachedModel(address), cachedSerial(address)))
+                if (seen.add(address)) { val resolution = cachedResolution(address); add(SavedWatch(address, name, transport, connectedAt, cachedModel(address), cachedSerial(address), resolution?.first, resolution?.second)) }
             }
         }
     }
@@ -56,8 +56,9 @@ class SavedWatchStore(context: Context) {
         val transport = when (device.transport) { "低功耗蓝牙" -> device.transport; "经典蓝牙" -> device.transport; else -> throw Core.Fault("DEVICE_TRANSPORT_INVALID") }
         val name = device.name.take(MAX_NAME_CHARS).ifBlank { "华为手表" }
         val previous = devices()
-        val saved = SavedWatch(address, name, transport, connectedAt.coerceAtLeast(1L), previous.firstOrNull { it.address == address }?.model,
-            previous.firstOrNull { it.address == address }?.serialNumber)
+        val prior = previous.firstOrNull { it.address == address }
+        val saved = SavedWatch(address, name, transport, connectedAt.coerceAtLeast(1L), prior?.model,
+            prior?.serialNumber, prior?.width, prior?.height)
         val next = listOf(saved) + previous.filterNot { it.address == address }
         persist(next, "LOCAL_DEVICE_HISTORY_WRITE_FAILED")
         next
@@ -105,13 +106,36 @@ class SavedWatchStore(context: Context) {
     private fun cachedSerial(address: String): String? = pendingSerialWrites[prefs]?.get(address)
         ?: runCatching { DeviceTelemetry.serialText(prefs.getString(SERIAL_PREFIX + address, null)) }.getOrNull()
 
-    /** 只删除指定 MAC 的历史与型号/序列号缓存；保留顺序、其他设备及自动连接偏好。失败不代表持久删除。 */
+    /** 仅同一已验证 READY 的实际分辨率可调用；首个有效值稳定保留。 */
+    fun rememberResolution(address: String, width: Int?, height: Int?, expectedGeneration: Long): List<SavedWatch> = synchronized(DeviceRemovalJournal.LOCK) {
+        val mac = canonicalAddress(address) ?: throw Core.Fault("DEVICE_ADDRESS_INVALID")
+        if (!removals.usable(mac, expectedGeneration)) throw Core.Fault("DEVICE_HISTORY_CHANGED")
+        val history = devices()
+        val saved = history.firstOrNull { it.address == mac } ?: return@synchronized history
+        val first = if (saved.width != null && saved.height != null) saved.width to saved.height
+            else resolutionText(width, height)?.let { parseResolution(it) } ?: return@synchronized history
+        val pending = pendingResolutionWrites[prefs]?.containsKey(mac) == true
+        if (saved.width != null && saved.height != null && !pending) return@synchronized history
+        val encoded = "${first.first}x${first.second}"
+        pendingResolutionWrites.getOrPut(prefs) { HashMap() }[mac] = encoded
+        try {
+            if (!prefs.edit().putString(RESOLUTION_PREFIX + mac, encoded).commit()) throw Core.Fault("LOCAL_DEVICE_HISTORY_WRITE_FAILED")
+        } catch (_: RuntimeException) { throw Core.Fault("LOCAL_DEVICE_HISTORY_WRITE_FAILED") }
+        pendingResolutionWrites[prefs]?.remove(mac)
+        history.map { if (it.address == mac) it.copy(width = first.first, height = first.second) else it }
+    }
+
+    private fun cachedResolution(address: String): Pair<Int, Int>? =
+        (pendingResolutionWrites[prefs]?.get(address) ?: prefs.getString(RESOLUTION_PREFIX + address, null))?.let(::parseResolution)
+
+    /** 只删除指定 MAC 的历史与型号/序列号/分辨率缓存；保留顺序、其他设备及自动连接偏好。失败不代表持久删除。 */
     fun removeDevice(address: String): List<SavedWatch> = synchronized(DeviceRemovalJournal.LOCK) {
         val mac = canonicalAddress(address) ?: throw Core.Fault("DEVICE_ADDRESS_INVALID")
         val next = devices().filterNot { it.address == mac }
         persist(next, "LOCAL_DEVICE_HISTORY_CLEAR_FAILED", mac)
         pendingModelWrites[prefs]?.remove(mac)
         pendingSerialWrites[prefs]?.remove(mac)
+        pendingResolutionWrites[prefs]?.remove(mac)
         next
     }
 
@@ -131,6 +155,7 @@ class SavedWatchStore(context: Context) {
             if (removedModelAddress != null) {
                 editor.remove(MODEL_PREFIX + removedModelAddress)
                 editor.remove(SERIAL_PREFIX + removedModelAddress)
+                editor.remove(RESOLUTION_PREFIX + removedModelAddress)
             }
             if (!editor.commit()) throw Core.Fault(failure)
         } catch (_: RuntimeException) { throw Core.Fault(failure) }
@@ -144,9 +169,22 @@ class SavedWatchStore(context: Context) {
         private const val MODEL_PREFIX = "first-model-v1_"
         private val pendingModelWrites = WeakHashMap<SharedPreferences, MutableMap<String, String>>()
         private const val SERIAL_PREFIX = "first-serial-v1_"
+        private const val RESOLUTION_PREFIX = "first-resolution-v1_"
+        private val pendingResolutionWrites = WeakHashMap<SharedPreferences, MutableMap<String, String>>()
         private val pendingSerialWrites = WeakHashMap<SharedPreferences, MutableMap<String, String>>()
         private const val MAX_NAME_CHARS = 256
         private const val MAX_STORAGE_CHARS = 256 * 1024
+
+        private fun resolutionText(width: Int?, height: Int?): String? =
+            if (width != null && height != null && width in 1..10000 && height in 1..10000) "${width}x${height}" else null
+
+        private fun parseResolution(text: String): Pair<Int, Int>? {
+            val parts = text.split('x')
+            if (parts.size != 2) return null
+            val w = parts[0].toIntOrNull() ?: return null
+            val h = parts[1].toIntOrNull() ?: return null
+            return if (w in 1..10000 && h in 1..10000) w to h else null
+        }
 
         fun canonicalAddress(address: String): String? = address.takeIf { it.matches(Regex("(?i)[0-9a-f]{2}(?::[0-9a-f]{2}){5}")) }?.uppercase(Locale.ROOT)
     }

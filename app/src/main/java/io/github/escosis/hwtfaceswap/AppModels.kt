@@ -24,6 +24,9 @@ data class SavedWatch(
     val model: String? = null,
     /** 同一 MAC 首次可靠读到的根层 09 序列号；离线保留，随原历史删除路径清除。 */
     val serialNumber: String? = null,
+    /** 同一 MAC 首次可靠读到的表盘分辨率；离线保留，随原历史删除路径清除。 */
+    val width: Int? = null,
+    val height: Int? = null,
 ) {
     fun nearby(): NearbyWatch = NearbyWatch(address, name, bonded = false, transport = transport)
 }

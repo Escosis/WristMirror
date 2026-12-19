@@ -122,6 +122,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
                 // 进程级观察者在首个 READY 后仍接收 01/07；只补首个身份字段，不重复 remember 或改变历史顺序。
                 store.rememberModel(address, current.deviceModel, generation)
                 store.rememberSerial(address, current.serialNumber, generation)
+                store.rememberResolution(address, current.width, current.height, generation)
             }
         }
         private fun observeSuccessfulDevices(runtime: AppRuntime, application: Application) {
@@ -134,13 +135,16 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
                 private var identityEpoch = -1L
                 private var identityModel: String? = null
                 private var identitySerial: String? = null
+                private var identityResolution: String? = null
                 override fun changed(snapshot: AppRuntime.Snapshot) {
                     // 只在首个 READY/型号/序列号回调返回、界面可见之前同步保存；传输进度不在 actor 重读历史。
                     // 此小锁只去重，读取运行时快照和 journal 之前已释放；紧接断开也不丢失已取得身份字段。
                     val newIdentity = synchronized(this) {
+                        val resolution = snapshot.width?.let { w -> snapshot.height?.let { h -> "$w x $h" } }
                         if(!snapshot.ready ||
-                            identityEpoch == snapshot.epoch && identityModel == snapshot.deviceModel && identitySerial == snapshot.serialNumber) false
-                        else { identityEpoch = snapshot.epoch; identityModel = snapshot.deviceModel; identitySerial = snapshot.serialNumber; true }
+                            identityEpoch == snapshot.epoch && identityModel == snapshot.deviceModel && identitySerial == snapshot.serialNumber &&
+                            identityResolution == resolution) false
+                        else { identityEpoch = snapshot.epoch; identityModel = snapshot.deviceModel; identitySerial = snapshot.serialNumber; identityResolution = resolution; true }
                     }
                     if(newIdentity) runCatching { successfulHistory(runtime, store, snapshot) }
                         .onFailure { runtime.logs.record("DEVICE_HISTORY_ERROR", "code=${Core.code(it)}") }
@@ -193,6 +197,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
         restoreHuaweiId(initialAddress)
         // 先同步读取实际快照，再允许活动页面消费启动连接机会。
         apply(initial)
+        updateLogDeviceContext()
         runtime.logs.setListener { lines -> main.post { if (!closed) mutable.update { it.copy(logs = lines.toList()) } } }
         runtime.addObserver(observer)
         runtime.unpair.addListener(removalObserver)
@@ -430,9 +435,29 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
     }
     private fun syncSuccessfulHistory(s: AppRuntime.Snapshot) {
         runCatching { successfulHistory(runtime, savedWatches, s) ?: savedWatches.devices() }.onSuccess { history ->
-            // 断开时也同步本地身份缓存；已保存的型号与序列号不依赖旧 READY 界面任务再次执行。
             mutable.update { it.copy(savedDevices = history) }
+            updateLogDeviceContext()
         }.onFailure { message("设备记录保存失败：${Core.code(it)}") }
+    }
+
+    /** 日志顶部优先使用当前连接，离线时使用主页保存的上次设备信息。 */
+    private fun updateLogDeviceContext() {
+        val state = mutable.value
+        val active = state.connected || state.connecting
+        val address = if (active) state.deviceAddress.takeIf { it.isNotBlank() } ?: state.selectedDeviceAddress
+            else state.selectedDeviceAddress
+        val saved = address?.let { current -> state.savedDevices.firstOrNull { it.address.equals(current, true) } }
+            ?: state.savedDevices.firstOrNull().takeIf { address == null }
+        val name = if (active) state.watchName.takeIf { it.isNotBlank() } ?: saved?.name
+            else saved?.name ?: state.watchName.takeIf { it.isNotBlank() }
+        val model = if (active) state.deviceModel?.takeIf { it.isNotBlank() } ?: saved?.model
+            else saved?.model ?: state.deviceModel
+        runtime.logs.lastDeviceContext(
+            name ?: "未知",
+            model ?: "未知",
+            state.firmware.takeIf { it.isNotBlank() } ?: "未知",
+            state.appVersion,
+        )
     }
     /**
      * 未读说明不消费启动机会；当前说明 owner 正常退出后才由 Activity 再调用。
@@ -467,6 +492,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
         if(generation > 0L && knownUnpairDevice(address) == null) { message("此设备记录已清除，请重新搜索后选择设备"); return }
         if(mutable.value.selectedDeviceAddress != address && mutable.value.prompt != null) invalidatePrompt()
         mutable.update { it.copy(selectedDeviceAddress = address, watchName = device.name, connectionFormRevision = it.connectionFormRevision + 1L) }
+        updateLogDeviceContext()
         credentialEpoch = runtime.connection.epoch()
         restoreHuaweiId(address)
     }
@@ -911,9 +937,12 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
     }
     fun currentHwtPickToken(): Long? = filePickToken
     fun hwtPickIsCurrent(token: Long): Boolean = !closed && filePickToken == token
-    fun importHwtFromPlatform(uri: Uri, expectedToken: Long) { if(hwtPickIsCurrent(expectedToken)) importHwt(uri) }
+    fun importHwtFromPlatform(uri: Uri, expectedToken: Long, onAccepted: (() -> Unit)? = null) {
+        if(hwtPickIsCurrent(expectedToken)) importHwt(uri, onAccepted)
+    }
     fun cancelHwtPickFromPlatform(expectedToken: Long) { if(hwtPickIsCurrent(expectedToken)) cancelHwtPick() }
-    override fun importHwt(uri: Uri) {
+    override fun importHwt(uri: Uri) = importHwt(uri, null)
+    private fun importHwt(uri: Uri, onHwtAccepted: (() -> Unit)?) {
         if(closed || filePickToken == null) { if(!closed) message("文件选择已失效，请重新选择 HWT"); return }
         filePickToken = null
         preparing = true
@@ -943,6 +972,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
                     source = imported; sourcePayloads = payloads.toMap(); chosenPayloadKind = chosen
                     old?.let(::cleanAsync)
                     runtime.logs.record("SOURCE_IMPORTED", "bytes=${payload?.size ?: 0} sha256=${payload?.hash ?: "unavailable"} source_sha256=${imported.sourceHash} payload_available=${payload != null} detected_kinds=${kinds.joinToString(",")} prepared_kinds=${preparedKinds.joinToString(",")} selected=${chosen ?: "none"} container_members=${imported.allModeMembers} container_diagnostic=${imported.containerDiagnostic} payload_failures=${failures.joinToString(",").ifEmpty { "none" }} source_content_not_rewritten=true payload_profile=watch-allmode-v1 no_command_sent=true")
+                    if (payload != null) onHwtAccepted?.invoke()
                     val view = SourceInfo(
                         title=imported.title, fileName=filename, sourceBytes=imported.original.length(),
                         payloadBytes=payload?.size ?: 0, xmlVersion=imported.xmlVersion, sha256=payload?.hash ?: imported.sourceHash,

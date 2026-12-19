@@ -1,6 +1,7 @@
 package io.github.escosis.hwtfaceswap
 
 import android.Manifest
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import io.github.escosis.hwtfaceswap.platform.HwtLocation
+import io.github.escosis.hwtfaceswap.platform.HwtPicker
 import io.github.escosis.hwtfaceswap.ui.WanJingApp
 
 /** 系统界面边界；设备、账户和协议行为由界面模型与运行时处理。 */
@@ -92,15 +95,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private val openHwtDocument = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
         val token = pendingHwtPickToken
         pendingHwtPickToken = null
-        // 被解除配对确认退休的旧系统选择结果不能导入文件或取得新的持久授权。
+        // 被解除配对确认退休的旧系统选择结果不能导入文件。
         if(token == null || !watchViewModel.hwtPickIsCurrent(token)) return@registerForActivityResult
+        val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
         if (uri != null) {
-            persistDocumentGrant(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            watchViewModel.importHwtFromPlatform(uri, token)
+            watchViewModel.importHwtFromPlatform(uri, token) { HwtLocation.remember(applicationContext, uri) }
         } else {
             watchViewModel.cancelHwtPickFromPlatform(token)
         }
@@ -285,12 +288,12 @@ class MainActivity : ComponentActivity() {
         if (!watchViewModel.prepareHwtPick()) return
         val token = watchViewModel.currentHwtPickToken() ?: return
         pendingHwtPickToken = token
-        try {
-            openHwtDocument.launch(arrayOf("*/*"))
-        } catch (_: ActivityNotFoundException) {
-            pendingHwtPickToken = null
-            watchViewModel.cancelHwtPickFromPlatform(token)
-            platformMessage = "系统没有可用的文件选择器。请选择提供 Storage Access Framework 的文件应用。"
+        if (!launchHwtPicker(token, preferSystemPicker = true)) {
+            if (!launchHwtPicker(token, preferSystemPicker = false)) {
+                pendingHwtPickToken = null
+                watchViewModel.cancelHwtPickFromPlatform(token)
+                platformMessage = "系统没有可用的文件选择器。请选择一个文件管理应用后再试。"
+            }
         }
     }
 
@@ -300,6 +303,18 @@ class MainActivity : ComponentActivity() {
             createLogDocument.launch("腕镜-脱敏日志-$stamp.txt")
         } catch (_: ActivityNotFoundException) {
             platformMessage = "系统没有可用的文档保存器，暂时无法导出日志。"
+        }
+    }
+
+    private fun launchHwtPicker(token: Long, preferSystemPicker: Boolean): Boolean {
+        if (!watchViewModel.hwtPickIsCurrent(token)) return true
+        return try {
+            openHwtDocument.launch(HwtPicker.intent(this, arrayOf("*/*"), preferSystemPicker))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 
