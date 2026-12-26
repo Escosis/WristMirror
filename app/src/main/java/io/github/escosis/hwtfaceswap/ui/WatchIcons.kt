@@ -31,6 +31,16 @@ internal object WatchIcons {
         moveTo(14f, 14f); lineTo(21f, 14f); lineTo(21f, 19f)
         curveTo(21f, 20.1f, 20.1f, 21f, 19f, 21f); lineTo(14f, 21f); close()
     }
+    val Help = outline("Help") {
+        moveTo(21.25f, 12f)
+        arcToRelative(9.25f, 9.25f, 0f, true, true, -18.5f, 0f)
+        arcToRelative(9.25f, 9.25f, 0f, true, true, 18.5f, 0f); close()
+        moveTo(9.4f, 9.45f)
+        curveTo(9.55f, 8.05f, 10.6f, 7.2f, 12.05f, 7.2f)
+        curveTo(13.55f, 7.2f, 14.65f, 8.15f, 14.65f, 9.5f)
+        curveTo(14.65f, 11.5f, 12f, 11.65f, 12f, 13.55f)
+        moveTo(12f, 16.45f); lineTo(12f, 16.6f)
+    }
     val Search = outline("Search") {
         moveTo(17f, 10f); curveTo(17f, 13.87f, 13.87f, 17f, 10f, 17f)
         curveTo(6.13f, 17f, 3f, 13.87f, 3f, 10f)

@@ -52,11 +52,14 @@ import io.github.escosis.hwtfaceswap.NearbyWatch
 import io.github.escosis.hwtfaceswap.R
 import io.github.escosis.hwtfaceswap.UiPolicy
 import io.github.escosis.hwtfaceswap.UpdateInfo
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private enum class DetailsPage { ABOUT, LOGS, DISCOVERY }
+private enum class DetailsPage { ABOUT, LOGS, DISCOVERY, TROUBLESHOOTING }
 
 private fun tabNavigationRequestCurrent(
     ownerActive: Boolean,
@@ -66,7 +69,7 @@ private fun tabNavigationRequestCurrent(
     sourceRequestCurrent: Boolean,
 ): Boolean = ownerActive && request == latestRequest && !detailsVisible && sourceRequestCurrent
 
-/** 共用 Miuix 页面框架，保留参考项目的分页时长、缓动与关于页动画。 */
+/** 独立页面覆盖主标签页，返回时保留原页位置。 */
 @Composable
 fun WanJingApp(
     state: AppUiState,
@@ -128,17 +131,18 @@ fun WanJingApp(
             snapshotFlow { pagerState.currentPage to pagerState.isScrollInProgress }
                 .collect { (page, scrolling) -> if(!scrolling) selectedPage = page }
         }
-        // 离开发现页时停止扫描。
-        fun closeDeviceDiscovery() {
-            if(state.scanning) actions.stopScan()
+        fun closeDetails() {
+            if (!showDetails) return
+            if (detailsPage == DetailsPage.DISCOVERY && latestState.scanning) actions.stopScan()
+            focusManager.clearFocus()
+            keyboardController?.hide()
             showDetails = false
         }
-        // 连接和设备操作的确认窗口优先于关于页与更新提示。
+        // 连接与操作确认优先于独立页面。
         LaunchedEffect(state.prompt?.token, state.needsPin, state.operationDialog?.operation?.kind, state.operationDialog?.token,
             state.introductionPending, introductionHostPresent) {
             if(state.prompt != null || state.needsPin || state.operationDialog != null || state.introductionPending || introductionHostPresent) {
-                // 强制关闭页面时同样停止扫描。
-                if(showDetails) closeDeviceDiscovery() else showDetails = false
+                closeDetails()
             }
             if(state.operationDialog != null || normalUiBlocked) {
                 focusManager.clearFocus()
@@ -172,14 +176,17 @@ fun WanJingApp(
                 selectedPage = pagerState.currentPage
             }
         }
-        fun openDeviceDiscovery() {
-            if(!navigationOwner.get() || latestDetailsVisible || latestOperationDialogPresent || latestNormalUiBlocked ||
-                !canSelectWatch(state)) return
+        fun openDetails(destination: DetailsPage) {
+            val current = latestState
+            if (!navigationOwner.get() || showDetails || latestDetailsVisible || latestNormalUiBlocked ||
+                current.introductionPending || current.operationDialog != null || current.prompt != null || current.needsPin ||
+                deviceWindowExpanded || (isOverlayExpanded && pagerState.currentPage == 3)) return
+            if (destination == DetailsPage.DISCOVERY && !canSelectWatch(current)) return
             focusManager.clearFocus()
             keyboardController?.hide()
-            detailsPage = DetailsPage.DISCOVERY
+            detailsPage = destination
             showDetails = true
-            onScan()
+            if (destination == DetailsPage.DISCOVERY) onScan()
         }
         fun navigateToTab(index: Int, sourceRequestCurrent: () -> Boolean = { true }) {
             if(!navigationOwner.get() || latestDetailsVisible || latestOperationDialogPresent || latestNormalUiBlocked || !sourceRequestCurrent()) return
@@ -230,7 +237,7 @@ fun WanJingApp(
                 !overlayExpandedOnSettings && !deviceWindowExpanded && !normalUiBlocked && state.operationDialog == null && state.prompt == null && !state.needsPin,
             onBackCompleted = {
                 if(!latestOperationDialogPresent && !latestNormalUiBlocked) {
-                    if(detailsVisible) closeDeviceDiscovery() else onTabClick(0)
+                    if(detailsVisible) closeDetails() else onTabClick(0)
                 }
             },
         )
@@ -254,37 +261,41 @@ fun WanJingApp(
                 HorizontalPager(
                     state = pagerState,
                     beyondViewportPageCount = 3,
-                    userScrollEnabled = !normalUiBlocked,
+                    userScrollEnabled = !normalUiBlocked && !detailsVisible,
                     modifier = Modifier.fillMaxSize().padding(paddingValues).consumeWindowInsets(paddingValues),
                 ) { page ->
-                    when(page) {
-                        0 -> CollapsingPage("腕镜") { insets, scrollModifier ->
-                            HomeScreen(
+                    CollapsingPage(
+                        title = if (page == 0) "腕镜" else tabs[page],
+                        actions = {
+                            IconButton(
+                                onClick = { openDetails(DetailsPage.TROUBLESHOOTING) },
+                                enabled = !normalUiState.introductionPending && !detailsVisible,
+                            ) {
+                                Icon(WatchIcons.Help, contentDescription = "疑难解答", tint = MiuixTheme.colorScheme.onSurface)
+                            }
+                        },
+                    ) { insets, scrollModifier ->
+                        when (page) {
+                            0 -> HomeScreen(
                                 normalUiState, insets,
                                 onOpenStatus = { destination, requestCurrent -> navigateToTab(destination, requestCurrent) },
                                 scrollModifier = scrollModifier,
                             )
-                        }
-                        1 -> CollapsingPage("设备") { insets, scrollModifier ->
-                            DeviceScreen(
+                            1 -> DeviceScreen(
                                 normalUiState, actions, insets, onScan, onConnect,
                                 onOpenFaces = { onTabClick(2) },
                                 onWindowExpandedChange = { deviceWindowExpanded = it },
-                                onOpenDiscovery = { openDeviceDiscovery() },
+                                onOpenDiscovery = { openDetails(DetailsPage.DISCOVERY) },
                                 // 页面完全退出后再交回选择。
                                 pendingDiscoveryPick = discoveryPick.takeIf { !detailsVisible },
                                 onConsumeDiscoveryPick = { discoveryPick = null },
                                 scrollModifier = scrollModifier,
                             )
-                        }
-                        2 -> CollapsingPage("表盘") { insets, scrollModifier ->
-                            FacesScreen(normalUiState, actions, insets, onPickHwt, scrollModifier)
-                        }
-                        3 -> CollapsingPage("设置") { insets, scrollModifier ->
-                            SettingsScreen(
+                            2 -> FacesScreen(normalUiState, actions, insets, onPickHwt, scrollModifier)
+                            3 -> SettingsScreen(
                                 normalUiState, actions, insets,
-                                onNavigateToAbout = { if(navigationOwner.get() && !latestOperationDialogPresent && !latestNormalUiBlocked && !latestState.introductionPending) { detailsPage = DetailsPage.ABOUT; showDetails = true } },
-                                onNavigateToLogs = { if(navigationOwner.get() && !latestOperationDialogPresent && !latestNormalUiBlocked && !latestState.introductionPending) { detailsPage = DetailsPage.LOGS; showDetails = true } },
+                                onNavigateToAbout = { openDetails(DetailsPage.ABOUT) },
+                                onNavigateToLogs = { openDetails(DetailsPage.LOGS) },
                                 onOverlayExpandedChange = { isOverlayExpanded = it },
                                 scrollModifier = scrollModifier,
                             )
@@ -299,8 +310,9 @@ fun WanJingApp(
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
             ) {
                 when(detailsPage) {
-                    DetailsPage.ABOUT -> AboutScreen(onBack = { showDetails = false })
-                    DetailsPage.LOGS -> LogsScreen(state, actions, onExportLogs, onBack = { showDetails = false })
+                    DetailsPage.ABOUT -> AboutScreen(onBack = ::closeDetails)
+                    DetailsPage.LOGS -> LogsScreen(state, actions, onExportLogs, onBack = ::closeDetails)
+                    DetailsPage.TROUBLESHOOTING -> TroubleshootingScreen(onBack = ::closeDetails)
                     DetailsPage.DISCOVERY -> DiscoveryScreen(
                         state = state,
                         showAll = discoveryShowAll,
@@ -312,10 +324,10 @@ fun WanJingApp(
                             // 只把选择带回设备页，未认证前不写入历史。
                             if(canSelectWatch(state)) {
                                 discoveryPick = chosen
-                                closeDeviceDiscovery()
+                                closeDetails()
                             }
                         },
-                        onBack = { closeDeviceDiscovery() },
+                        onBack = ::closeDetails,
                     )
                 }
             }

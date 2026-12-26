@@ -1,67 +1,47 @@
 package io.github.escosis.hwtfaceswap.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.Icon
 import androidx.compose.material3.IconButton
-import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.escosis.hwtfaceswap.AppUiState
 import io.github.escosis.hwtfaceswap.NearbyWatch
 import io.github.escosis.hwtfaceswap.R
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownImpl
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.ListPopupColumn
+import top.yukonga.miuix.kmp.basic.PopupPositionProvider
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import top.yukonga.miuix.kmp.icon.basic.Close
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.basic.SearchCleanup
-import top.yukonga.miuix.kmp.basic.DropdownImpl
-import top.yukonga.miuix.kmp.basic.ListPopupColumn
-import top.yukonga.miuix.kmp.basic.ListPopupDefaults
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
-import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
-import top.yukonga.miuix.kmp.basic.PullToRefresh
-import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 分组依据：历史来自成功连接记录，配对来自系统，名称仅用于筛选。 */
@@ -117,7 +97,6 @@ internal fun DiscoveryScreen(
     val focusManager = LocalFocusManager.current
     val sections = classifyDiscovery(state, showAll, query)
     val canChoose = canSelectWatch(state)
-    var searchOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
     CollapsingPage(
@@ -135,12 +114,12 @@ internal fun DiscoveryScreen(
         },
         // 搜索条位于标题栏下方。
         scrollingBottomContent = { collapsedFraction ->
-            DiscoverySearchBar(
-                topPadding = 12.dp * (1f - collapsedFraction),
+            PageSearchBar(
+                placeholder = "设备名称或蓝牙地址",
                 query = query,
-                open = searchOpen,
-                onOpen = { if (canChoose) searchOpen = true },
                 onQueryChange = onQueryChange,
+                collapsedFraction = collapsedFraction,
+                enabled = canChoose,
             )
         },
         actions = {
@@ -229,73 +208,6 @@ internal fun DiscoveryScreen(
         }
         }
     }
-}
-
-/** 折叠态搜索条，点击后展开并聚焦。 */
-@Composable
-private fun DiscoverySearchBar(
-    query: String,
-    topPadding: Dp,
-    open: Boolean,
-    onOpen: () -> Unit,
-    onQueryChange: (String) -> Unit,
-) {
-    val focusRequester = remember { FocusRequester() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(top = topPadding, bottom = 6.dp)
-            .heightIn(min = 45.dp)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh, CircleShape)
-            .then(if (open) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            MiuixIcons.Basic.Search,
-            contentDescription = null,
-            modifier = Modifier.size(44.dp).padding(start = 16.dp, end = 8.dp),
-            tint = MiuixTheme.colorScheme.onSurfaceContainerHigh,
-        )
-        if (!open) {
-            Text(
-                "设备名称或蓝牙地址",
-                fontSize = 17.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            return@Row
-        }
-        Box(Modifier.weight(1f)) {
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-            )
-            if (query.isEmpty()) {
-                Text(
-                    "设备名称或蓝牙地址",
-                    fontSize = 17.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-        if (query.isNotEmpty()) {
-            Icon(
-                MiuixIcons.Basic.SearchCleanup,
-                contentDescription = "清除搜索",
-                modifier = Modifier
-                    .size(44.dp)
-                    .padding(start = 8.dp, end = 16.dp)
-                    .clickable(role = Role.Button) { onQueryChange("") },
-                tint = MiuixTheme.colorScheme.onSurface,
-            )
-        }
-    }
-    LaunchedEffect(open) { if (open) focusRequester.requestFocus() }
 }
 
 /** 同组共用一个卡片，条目之间用分隔线。 */
