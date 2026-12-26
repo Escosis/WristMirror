@@ -107,11 +107,15 @@ public final class ConnectionRecovery {
         if (c.equals("LEGACY_GATT_AUTH_REJECTED") || c.startsWith("LEGACY_GATT_PROOF_"))
             return "未能验证旧式 BLE 的手表应答。腕镜已停止连接，没有更改配对或绑定。";
         if (c.equals("LEGACY_GATT_BIND_REQUIRED"))
-            return "已验证手表应答；手表报告需要建立协议绑定。本次只查询状态，没有执行绑定或开放表盘操作。";
+            return "手表报告需要建立协议绑定，腕镜将尝试写入绑定密钥；若手表弹窗，请确认后稍候。";
         if (c.equals("LEGACY_GATT_BIND_RESUME_UNVERIFIED"))
-            return "已验证手表应答并读到已有协议绑定，但尚未验证本应用能接续该绑定。未改绑定、未开放表盘操作。";
+            return "手表报告存在可接续的协议绑定，腕镜将尝试重新写入绑定密钥；若手表弹窗，请确认后稍候。";
         if (c.equals("LEGACY_GATT_BIND_OWNER_UNCONFIRMED"))
-            return "已验证手表应答，但手表未确认已有绑定的归属。腕镜没有替换或清除原绑定。";
+            return "手表未确认已有绑定归属，腕镜将按需要写入绑定密钥；若手表弹窗，请确认后稍候。";
+        if (c.equals("LEGACY_GATT_BIND_WRITE_REJECTED"))
+            return "手表拒绝了旧式 BLE 绑定密钥写入。请确认手表弹窗中选择了接受，并保存日志后重试。";
+        if (c.equals("LEGACY_GATT_BIND_KEY_NOT_STORED"))
+            return "绑定密钥未能保存到本机，连接已停止，请重试。";
         if (c.equals("LEGACY_GATT_BIND_REJECTED") || c.equals("LEGACY_GATT_BIND_REPLY_INVALID"))
             return "已验证手表应答，但未能读取有效的旧式 BLE 绑定状态。未更改绑定，请保存连接日志。";
         if (c.equals("LEGACY_GATT_APP_ENVELOPE_UNSUPPORTED"))

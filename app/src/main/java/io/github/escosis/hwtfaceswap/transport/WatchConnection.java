@@ -39,7 +39,7 @@ public final class WatchConnection implements LinkChannel.Listener {
     // Local ingress fence only: a response buffered before its request cannot own the new phase.
     private volatile long requestSendRevision;
     private long modernListSent,legacyGattRequestSent,servicesProbeSent;
-    private boolean litePeerVerified;
+    private boolean litePeerVerified;private byte[] legacyBindKey;
     private final long[] classicControlSent = new long[7];
     private long classicFileInfoSent,classicFirstChunkSent;
     private volatile long epoch;private volatile boolean ready;private volatile String phase="IDLE";private volatile String address="";private String huaweiId="";private boolean ble,usedSavedKey;private byte[] selfId,pin,stored;private int rebindCount;private long deadline;private BroadcastReceiver bondReceiver;private long legacyCounter;
@@ -83,14 +83,21 @@ public final class WatchConnection implements LinkChannel.Listener {
     @SuppressLint("MissingPermission") private void open(boolean rebinding)throws IOException{
         store.removals().requireUsable(address);
         final long closingEpoch=epoch;final boolean hadChannel=channel!=null||ready;closeLocal();if(hadChannel&&listener!=null)listener.onClosed(closingEpoch,"CONNECTION_REPLACED");epoch++;ready=false;log.deviceContext(null,null,null);telemetry=new DeviceTelemetry.ProbeOwner(epoch);legacyCounter=0;caps=new LinkCapabilities();decoder=new FrameCodec.Decoder();usedSavedKey=false;
-        BluetoothManager manager=(BluetoothManager)context.getSystemService(Context.BLUETOOTH_SERVICE);BluetoothAdapter adapter=manager==null?null:manager.getAdapter();if(adapter==null||!adapter.isEnabled())throw new Core.Fault("BLUETOOTH_DISABLED");BluetoothDevice device;
+        BluetoothManager manager=(BluetoothManager)context.getSystemService(Context.BLUETOOTH_SERVICE);BluetoothAdapter adapter=manager==null?null:manager.getAdapter();if(adapter==null||!adapter.isEnabled())throw new Core.Fault("BLUETOOTH_DISABLED");
+        BluetoothDevice device;
         try{device=adapter.getRemoteDevice(address);}catch(IllegalArgumentException e){throw new Core.Fault("DEVICE_ADDRESS_INVALID");}
+        try{
+            if(device.getBondState()!=BluetoothDevice.BOND_BONDED&&adapter.getBondedDevices()!=null){
+                for(BluetoothDevice bonded:adapter.getBondedDevices())if(bonded!=null&&bonded.getAddress().equalsIgnoreCase(address)){device=bonded;log.record("CONNECT_DEVICE_RESOLVED","source=bonded_list");break;}
+            }
+        }catch(SecurityException e){throw new Core.Fault("BLUETOOTH_PERMISSION_REQUIRED");}
         final long own=epoch;final String ownAddress=address;stage("CONNECTING",rebinding?"重新进行协议绑定":"正在打开手表通讯通道",ble?60000:20000);tick(own);
-        if(device.getBondState()!=BluetoothDevice.BOND_BONDED&&!ble){
-            stage("SYSTEM_PAIRING","请在手机和手表确认系统配对",60000);bondReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent intent){BluetoothDevice received=Build.VERSION.SDK_INT>=33?intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice.class):intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);try{if(received==null||!received.getAddress().equals(ownAddress))return;}catch(SecurityException e){actor.post(()->{if(epoch==own&&address.equals(ownAddress))fail("BLUETOOTH_PERMISSION_REQUIRED");});return;}int state=intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,BluetoothDevice.ERROR);actor.post(()->{if(epoch!=own)return;if(state==BluetoothDevice.BOND_BONDED){unregisterBond();openChannel(adapter,device,own);}else if(state==BluetoothDevice.BOND_NONE)fail("SYSTEM_PAIRING_REJECTED");});}};IntentFilter filter=new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);if(Build.VERSION.SDK_INT>=33)context.registerReceiver(bondReceiver,filter,Context.RECEIVER_EXPORTED);else context.registerReceiver(bondReceiver,filter);if(!device.createBond())throw new Core.Fault("SYSTEM_PAIRING_NOT_STARTED");
-        }else openChannel(adapter,device,own);
+        final BluetoothDevice resolved=device;
+        if(resolved.getBondState()!=BluetoothDevice.BOND_BONDED&&!ble){
+            stage("SYSTEM_PAIRING","请在手机和手表确认系统配对",60000);bondReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent intent){BluetoothDevice received=Build.VERSION.SDK_INT>=33?intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice.class):intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);try{if(received==null||!received.getAddress().equals(ownAddress))return;}catch(SecurityException e){actor.post(()->{if(epoch==own&&address.equals(ownAddress))fail("BLUETOOTH_PERMISSION_REQUIRED");});return;}int state=intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,BluetoothDevice.ERROR);actor.post(()->{if(epoch!=own)return;if(state==BluetoothDevice.BOND_BONDED){unregisterBond();openChannel(adapter,resolved,own);}else if(state==BluetoothDevice.BOND_NONE)fail("SYSTEM_PAIRING_REJECTED");});}};IntentFilter filter=new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);if(Build.VERSION.SDK_INT>=33)context.registerReceiver(bondReceiver,filter,Context.RECEIVER_EXPORTED);else context.registerReceiver(bondReceiver,filter);if(!resolved.createBond())throw new Core.Fault("SYSTEM_PAIRING_NOT_STARTED");
+        }else openChannel(adapter,resolved,own);
     }
-    private void openChannel(BluetoothAdapter adapter,BluetoothDevice device,long own){if(epoch!=own)return;stage("CONNECTING","正在连接手表",20000);channel=ble?new GattChannel(context,device,own,this):new RfcommChannel(adapter,device,own,this,true);channel.connect();}
+    private void openChannel(BluetoothAdapter adapter,BluetoothDevice device,long own){if(epoch!=own)return;stage("CONNECTING","正在连接手表",ble?110000:20000);channel=ble?new GattChannel(context,device,own,this):new RfcommChannel(adapter,device,own,this,true);channel.connect();}
     private void unregisterBond(){if(bondReceiver!=null){try{context.unregisterReceiver(bondReceiver);}catch(IllegalArgumentException ignored){}bondReceiver=null;}}
     public void disconnectIfEpoch(long expected){actor.post(()->{if(epoch==expected)disconnectActor();});}
     public void disconnect(){actor.post(this::disconnectActor);}
@@ -221,8 +228,9 @@ public final class WatchConnection implements LinkChannel.Listener {
         if(service==1&&command==0x0e&&phase.equals("BOND_KEY")){Long error=Wire.number(fields,0x7f);if(error!=null&&error!=0&&error!=100000)throw new Core.Fault("BOND_KEY_REJECTED");
             byte[] key=lite.activeKey();store.saveAuthKey(address,key);activateCandidate(key);Arrays.fill(key,(byte)0);return;}
         if(service==1&&command==2&&phase.equals("VERIFY_SESSION")){
+            boolean legacyGattSession=sessionVerified&&channel instanceof GattChannel&&cipher!=null;
             if(!encrypted){
-                if(!PlainServiceReplyPolicy.allows(caps.legacyLiteV1(),litePeerVerified,secureBondedRfcomm()))
+                if(legacyGattSession||!PlainServiceReplyPolicy.allows(caps.legacyLiteV1(),litePeerVerified,secureBondedRfcomm()))
                     throw new Core.Fault("SESSION_KEY_PROBE_REPLY_NOT_ENCRYPTED");
                 PlainServiceReplyPolicy.validate(fields);
                 log.record("SESSION_REPLY_NOT_ENCRYPTED","tolerated=true authentication_basis=lite_peer_proof_and_secure_bond key_possession_verified=false");
@@ -262,7 +270,8 @@ public final class WatchConnection implements LinkChannel.Listener {
             if(own!=epoch||legacyGatt!=probe)return;
             LegacyGattProbe.Phase next=probe.phase();
             if(!(channel instanceof GattChannel)||!probe.expects(own,LegacyGattProbe.SERVICE,next.command))throw new Core.Fault("LEGACY_GATT_PHASE_INVALID");
-            stage(next.name(),next==LegacyGattProbe.Phase.LEGACY_GATT_AUTH?"验证旧式 BLE 对端应答":"只读取旧式 BLE 绑定状态",15000);
+            stage(next.name(),next==LegacyGattProbe.Phase.LEGACY_GATT_AUTH?"验证旧式 BLE 对端应答":
+                    next==LegacyGattProbe.Phase.LEGACY_GATT_BIND_WRITE?"写入旧式 BLE 绑定密钥":"读取旧式 BLE 绑定状态",next==LegacyGattProbe.Phase.LEGACY_GATT_BIND_WRITE?120000:15000);
             if(own!=epoch||legacyGatt!=probe)return;
             legacyGattRequestSent=requestSendRevision+1;requestSendRevision=legacyGattRequestSent;
             sendPlain(LegacyGattProbe.SERVICE,next.command,request);
@@ -282,12 +291,40 @@ public final class WatchConnection implements LinkChannel.Listener {
             String local=store.virtualMac(address).replace(":","");
             if(!local.matches("[0-9A-Fa-f]{12}"))throw new Core.Fault("LEGACY_GATT_LOCAL_ID_INVALID");
             sendLegacyGatt(own,probe,probe.bindingQuery(own,local.substring(6)));
+        }else if(probe.phase()==LegacyGattProbe.Phase.LEGACY_GATT_BIND_WRITE){
+            Long error=Wire.number(fields,0x7f);
+            if(error!=null&&error!=0&&error!=100000)throw new Core.Fault("LEGACY_GATT_BIND_WRITE_REJECTED");
+            byte[] sessionKey=legacyBindKey;
+            if(sessionKey==null)throw new Core.Fault("LEGACY_GATT_SESSION_KEY_MISSING");
+            log.record("LEGACY_GATT_BIND_WRITTEN","session_key_delivered=true continue_init=true");
+            store.saveAuthKey(address,sessionKey);
+            legacyGatt=null;
+            try{activateCandidate(sessionKey);}finally{Arrays.fill(sessionKey,(byte)0);legacyBindKey=null;}
         }else{
+            String verdict=probe.observeBinding(own,fields);
             log.record("LEGACY_GATT_BIND_STATUS_OBSERVED","status="+safeNumberObservation(fields,1)+" info="+safeNumberObservation(fields,2)+
                     " binding_protocol="+safeNumberObservation(fields,4)+" error="+safeNumberObservation(fields,0x7f)+
-                    " write_binding=false app_session_verified=false");
-            // Do not turn a remote bind flag into evidence that this app owns the binding.
-            fail(probe.observeBinding(own,fields));
+                    " verdict="+verdict+" write_binding="+(verdict.equals("LEGACY_GATT_BIND_REQUIRED")||verdict.equals("LEGACY_GATT_BIND_RESUME_UNVERIFIED"))+" app_session_verified=false");
+            if(!verdict.equals("LEGACY_GATT_BIND_REQUIRED")&&!verdict.equals("LEGACY_GATT_BIND_RESUME_UNVERIFIED")){fail(verdict);return;}
+            TlvView.Part counterPart=Wire.unique(fields,9);
+            if(counterPart==null||counterPart.value.length!=4)throw new Core.Fault("BOND_COUNTER_MISSING");
+            long counter=Core.number(counterPart.value);
+            byte[] sessionKey=store.authKey(address);
+            if(sessionKey==null){sessionKey=new byte[16];random.nextBytes(sessionKey);log.record("LEGACY_GATT_BIND_FIRST","generated_new_key=true");}
+            byte[] wrap=HuaweiCrypto.legacyBondWrapKey(probe.version(),address),iv=new byte[16];
+            try{
+                random.nextBytes(iv);long next=(counter+1)&0xffffffffL;if(next==0)next=1;System.arraycopy(num(next,4),0,iv,12,4);
+                byte[] enc=caps.encryptMethod==1?HuaweiCrypto.aesGcmEncrypt(wrap,iv,sessionKey,null):HuaweiCrypto.aesCbcEncrypt(wrap,iv,sessionKey);
+                String local=store.virtualMac(address).replace(":","");
+                byte[] request=concat(Core.tlv(1,new byte[0]),Core.tlv(3,new byte[]{0}),Core.tlv(5,local.substring(local.length()-6).getBytes(StandardCharsets.US_ASCII)),Core.tlv(6,enc),Core.tlv(7,iv));
+                legacyBindKey=sessionKey;
+                probe.beginBindWrite(own);
+                long previousCounter=legacyCounter;
+                legacyCounter=next;
+                try{sendLegacyGatt(own,probe,request);}
+                catch(IOException|RuntimeException e){legacyCounter=previousCounter;throw e;}
+            }catch(IOException|RuntimeException e){Arrays.fill(sessionKey,(byte)0);legacyBindKey=null;throw e;}
+            finally{Arrays.fill(wrap,(byte)0);}
         }
     }
     private boolean secureBondedRfcomm()throws IOException{
@@ -607,5 +644,5 @@ public final class WatchConnection implements LinkChannel.Listener {
             try{open(false);}catch(SecurityException e){fail("BLUETOOTH_PERMISSION_REQUIRED");}catch(IOException e){fail(Core.code(e));}
         },delay);
     }
-    private void closeLocal(){unregisterBond();ready=false;watchfaceSession=null;Arrays.fill(classicControlSent,0);classicFileInfoSent=classicFirstChunkSent=modernListSent=legacyGattRequestSent=servicesProbeSent=0;litePeerVerified=false;sessionVerified=false;initService=initCommand=nextInit=-1;auxiliaryPending.clear();telemetry=null;observedFirmware=publishedFirmware=observedModel=publishedModel=null;stageSerial++;if(channel!=null)channel.close();channel=null;if(cipher!=null)cipher.close();cipher=null;if(iso!=null)iso.close();iso=null;if(lite!=null)lite.close();lite=null;if(legacyBr!=null)legacyBr.close();legacyBr=null;if(legacyGatt!=null)legacyGatt.close();legacyGatt=null;for(byte[] b:new byte[][]{stored,selfId,pin,caps.serverNonce})if(b!=null)Arrays.fill(b,(byte)0);stored=null;selfId=null;pin=null;caps.serverNonce=null;decoder.clear();}
+    private void closeLocal(){unregisterBond();ready=false;watchfaceSession=null;Arrays.fill(classicControlSent,0);classicFileInfoSent=classicFirstChunkSent=modernListSent=legacyGattRequestSent=servicesProbeSent=0;litePeerVerified=false;sessionVerified=false;initService=initCommand=nextInit=-1;auxiliaryPending.clear();telemetry=null;observedFirmware=publishedFirmware=observedModel=publishedModel=null;stageSerial++;if(channel!=null)channel.close();channel=null;if(cipher!=null)cipher.close();cipher=null;if(iso!=null)iso.close();iso=null;if(lite!=null)lite.close();lite=null;if(legacyBr!=null)legacyBr.close();legacyBr=null;if(legacyGatt!=null)legacyGatt.close();legacyGatt=null;if(legacyBindKey!=null){Arrays.fill(legacyBindKey,(byte)0);legacyBindKey=null;}for(byte[] b:new byte[][]{stored,selfId,pin,caps.serverNonce})if(b!=null)Arrays.fill(b,(byte)0);stored=null;selfId=null;pin=null;caps.serverNonce=null;decoder.clear();}
 }

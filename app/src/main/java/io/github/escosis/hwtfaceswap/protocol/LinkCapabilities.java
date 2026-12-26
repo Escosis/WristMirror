@@ -52,14 +52,17 @@ public final class LinkCapabilities {
         if(legacyBrShape)legacyVersion=authVersionBe16;
         legacyGattShape=authMode==0&&!supportTypeReported&&authParameterBytes==18&&legacyGattLinkShape(p);
     }
-    /** Initial GATT compatibility is restricted to the observed six-field template. */
+    /** 旧式 BLE 只接受明确的五字段或六字段链路模板。 */
     private static boolean legacyGattLinkShape(List<TlvView.Part> fields){
-        if(fields.size()!=6)return false;
+        if(fields.size()!=5&&fields.size()!=6)return false;
+        Set<Integer> tags=new HashSet<>();
         for(TlvView.Part field:fields){
-            if(field.tag==1||field.tag==9){if(field.value.length!=1)return false;}
+            if(!tags.add(field.tag))return false;
+            if(field.tag==1){if(field.value.length!=1)return false;}
+            else if(field.tag==9){if(field.value.length!=1)return false;}
             else if(field.tag<2||field.tag>5)return false;
         }
-        return true; // 1, 2, 3, 4, 5 and 9 are unique; required lengths for 2–5 are already checked.
+        return tags.containsAll(Arrays.asList(1,2,3,4,5))&&(fields.size()==5?!tags.contains(9):tags.contains(9));
     }
     public boolean legacyLiteV1(){return authMode==2&&authVersionBe16==1&&authParameterBytes==18;}
     public String authenticationProfileSummary(){

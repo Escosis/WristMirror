@@ -268,6 +268,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application), 
         "LEGACY_AUTH" -> "验证旧式设备认证"
         "LEGACY_GATT_AUTH" -> "验证旧式 BLE 设备应答"
         "LEGACY_GATT_BIND_STATUS" -> "读取旧式 BLE 绑定状态"
+        "LEGACY_GATT_BIND_WRITE" -> "写入旧式 BLE 绑定密钥"
         "LEGACY_PRODUCT", "LEGACY_SERVICES", "LEGACY_COMMANDS" -> "读取旧式设备信息和能力"
         "LEGACY_READY" -> "已连接（旧式蓝牙）"
         "PIN_REQUEST", "PIN_INPUT" -> "等待配对码"

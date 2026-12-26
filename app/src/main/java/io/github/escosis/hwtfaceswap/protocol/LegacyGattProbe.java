@@ -10,7 +10,7 @@ import java.util.List;
 public final class LegacyGattProbe implements AutoCloseable {
     public static final int SERVICE = 1;
     public enum Phase {
-        NEW(-1), LEGACY_GATT_AUTH(0x13), PEER_VERIFIED(-1), LEGACY_GATT_BIND_STATUS(0x0f), CLOSED(-1);
+        NEW(-1), LEGACY_GATT_AUTH(0x13), PEER_VERIFIED(-1), LEGACY_GATT_BIND_STATUS(0x0f), LEGACY_GATT_BIND_WRITE(0x0e), CLOSED(-1);
         public final int command;
         Phase(int command) { this.command = command; }
     }
@@ -74,20 +74,20 @@ public final class LegacyGattProbe implements AutoCloseable {
         return out.toByteArray();
     }
 
-    /** 单次观察不证明绑定可用；任何分支都不发送 01/0E。 */
+    /** 观察绑定状态；是否写入由调用方决定。 */
     public String observeBinding(long owner, List<TlvView.Part> fields) throws IOException {
         if (!expects(owner, SERVICE, 0x0f)) throw new Core.Fault("LEGACY_GATT_REPLY_UNOWNED");
-        try {
-            requireUnwrapped(fields);
-            // 出现错误字段即视为拒绝，不按其值当作成功。
-            if (Wire.unique(fields, 0x7f) != null) throw new Core.Fault("LEGACY_GATT_BIND_REJECTED");
-            Long status = Wire.number(fields, 1), info = Wire.number(fields, 2);
-            if (status == null || (status != 0 && status != 1)) throw new Core.Fault("LEGACY_GATT_BIND_REPLY_INVALID");
-            if (status == 0) return "LEGACY_GATT_BIND_REQUIRED";
-            return info != null && info == 1 ? "LEGACY_GATT_BIND_RESUME_UNVERIFIED" : "LEGACY_GATT_BIND_OWNER_UNCONFIRMED";
-        } finally {
-            close();
-        }
+        requireUnwrapped(fields);
+        if (Wire.unique(fields, 0x7f) != null) throw new Core.Fault("LEGACY_GATT_BIND_REJECTED");
+        Long status = Wire.number(fields, 1), info = Wire.number(fields, 2);
+        if (status == null || (status != 0 && status != 1)) throw new Core.Fault("LEGACY_GATT_BIND_REPLY_INVALID");
+        return status == 0 ? "LEGACY_GATT_BIND_REQUIRED" :
+                info != null && info == 1 ? "LEGACY_GATT_BIND_RESUME_UNVERIFIED" : "LEGACY_GATT_BIND_OWNER_UNCONFIRMED";
+    }
+
+    public void beginBindWrite(long owner) throws IOException {
+        if (owner != epoch || phase != Phase.LEGACY_GATT_BIND_STATUS) throw new Core.Fault("LEGACY_GATT_PROOF_REQUIRED");
+        phase = Phase.LEGACY_GATT_BIND_WRITE;
     }
 
     private static void requireUnwrapped(List<TlvView.Part> fields) throws IOException {

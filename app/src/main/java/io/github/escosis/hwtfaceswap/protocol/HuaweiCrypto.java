@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import javax.crypto.AEADBadTagException;
@@ -145,6 +146,30 @@ public final class HuaweiCrypto {
         if (authVersion == 1 || authVersion == 4) return VERSION_MATERIAL_1.clone();
         if (authVersion == 2) return VERSION_MATERIAL_2.clone();
         return VERSION_MATERIAL_3.clone();
+    }
+
+    /** 旧式绑定密钥包裹使用的固定混合常量；版本 2/3 使用另一组。 */
+    private static final byte[] BINDING_SECRET_1_V1 = literal("6F756A796D777134636C763933373879");
+    private static final byte[] BINDING_SECRET_2_V1 = literal("6231306A676664397937767375646139");
+    private static final byte[] BINDING_SECRET_1_V23 = literal("555386FC632007AA86493522B86AE25C");
+    private static final byte[] BINDING_SECRET_2_V23 = literal("33079BC57A886D3CF56137096F228000");
+
+    public static byte[] legacyBondWrapKey(int authVersion, String macAddress) throws IOException {
+        if (authVersion != 1 && authVersion != 2 && authVersion != 3) throw new Core.Fault("LEGACY_BIND_VERSION_UNSUPPORTED");
+        if (macAddress == null || !macAddress.matches("(?i)[0-9a-f]{2}(?::[0-9a-f]{2}){5}")) throw new Core.Fault("DEVICE_ADDRESS_INVALID");
+        byte[] first = (authVersion == 1 ? BINDING_SECRET_1_V1 : BINDING_SECRET_1_V23).clone();
+        byte[] second = (authVersion == 1 ? BINDING_SECRET_2_V1 : BINDING_SECRET_2_V23).clone();
+        byte[] mac = (macAddress.replace(":", "") + "0000").getBytes(StandardCharsets.UTF_8);
+        byte[] mixed = new byte[16], finalMixed = new byte[16];
+        try {
+            for (int i = 0; i < 16; i++) mixed[i] = (byte) ((((first[i] & 0xFF) << 4) ^ (second[i] & 0xFF)) & 0xFF);
+            byte[] mixedHash = sha256(mixed);
+            for (int i = 0; i < 16; i++) finalMixed[i] = (byte) ((((mixedHash[i] & 0xFF) >> 6) ^ (mac[i] & 0xFF)) & 0xFF);
+            byte[] finalHash = sha256(finalMixed);
+            return Arrays.copyOfRange(finalHash, 0, 16);
+        } finally {
+            wipe(first); wipe(second); wipe(mixed); wipe(finalMixed);
+        }
     }
 
     /** 普通 BR 应答使用相同的公开版本常量，但不是 PIN 派生，也不沿用 PIN 的未知版本回退。 */

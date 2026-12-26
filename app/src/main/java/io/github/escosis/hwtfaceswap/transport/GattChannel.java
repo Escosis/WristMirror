@@ -21,7 +21,8 @@ public final class GattChannel implements LinkChannel {
     private final AtomicBoolean closed=new AtomicBoolean();
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic write;
-    private boolean discovering,ready,busy,noResponse;
+    private boolean discovering,ready,busy,noResponse,background,bonded,servicesDone;
+    private int discoveryRetry;
     private int payload=20,delay=5,queuedBytes;
     private long writeSerial,phaseSerial;
     private String phase="NEW";
@@ -33,24 +34,43 @@ public final class GattChannel implements LinkChannel {
         phase=value;long serial=++phaseSerial;
         event("STAGE","timeout_ms="+timeout);
         if(timeout>0)work.postDelayed(()->{
-            if(!closed.get()&&!ready&&phaseSerial==serial){
-                event("TIMEOUT","timeout_ms="+timeout);
-                fail("GATT_TIMEOUT_"+value);
+            if(closed.get()||ready||phaseSerial!=serial)return;
+            if(value.equals("CONNECT")&&!background&&bonded){
+                event("FALLBACK","direct_timeout_to_background=true");
+                connectOnce(true);return;
             }
+            if(value.equals("SERVICES")&&discoveryRetry<2){
+                discoveryRetry++;
+                event("DISCOVERY_RETRY","attempt="+discoveryRetry);
+                phase("SERVICES",10000);
+                try{boolean ok=gatt.discoverServices();event("DISCOVERY_REQUEST","retry="+discoveryRetry+" accepted="+ok);}
+                catch(RuntimeException e){event("EXCEPTION","exception="+e.getClass().getSimpleName());}
+                return;
+            }
+            event("TIMEOUT","timeout_ms="+timeout);
+            fail("GATT_TIMEOUT_"+value);
         },timeout);
     }
     public void connect(){work.post(()->{
         if(closed.get())return;
-        try{
-            phase("CONNECT",20000);
-            gatt=device.connectGatt(context,false,callback,BluetoothDevice.TRANSPORT_LE);
-            event("CONNECT_REQUEST","returned_gatt="+(gatt!=null)+" auto_connect=false transport_le=true");
-            if(gatt==null)fail("GATT_CONNECT_UNAVAILABLE");
-        }catch(RuntimeException e){event("EXCEPTION","exception="+e.getClass().getSimpleName());fail("GATT_CONNECT_FAILED");}
+        try{bonded=device.getBondState()==BluetoothDevice.BOND_BONDED;}catch(SecurityException ignored){bonded=false;}
+        connectOnce(false);
     });}
+    private void connectOnce(boolean autoConnect){
+        if(closed.get())return;
+        BluetoothGatt previous=gatt;
+        if(previous!=null){gatt=null;try{previous.disconnect();}catch(RuntimeException ignored){}try{previous.close();}catch(RuntimeException ignored){}}
+        background=autoConnect;servicesDone=false;
+        phase("CONNECT",autoConnect?90000:20000);
+        try{
+            gatt=device.connectGatt(context,autoConnect,callback,BluetoothDevice.TRANSPORT_LE);
+            event("CONNECT_REQUEST","returned_gatt="+(gatt!=null)+" auto_connect="+autoConnect+" transport_le=true bonded="+bonded);
+            if(gatt==null){if(!autoConnect&&bonded){connectOnce(true);return;}fail("GATT_CONNECT_UNAVAILABLE");}
+        }catch(RuntimeException e){event("EXCEPTION","exception="+e.getClass().getSimpleName());if(!autoConnect&&bonded){connectOnce(true);return;}fail("GATT_CONNECT_FAILED");}
+    }
     private void discover(){
         if(closed.get()||discovering||gatt==null)return;
-        discovering=true;phase("SERVICES",10000);
+        discovering=true;discoveryRetry=0;phase("SERVICES",3000);
         try{
             boolean ok=gatt.discoverServices();event("DISCOVERY_REQUEST","accepted="+ok);
             if(!ok)fail("GATT_DISCOVER_FAILED");
@@ -60,7 +80,9 @@ public final class GattChannel implements LinkChannel {
         public void onConnectionStateChange(BluetoothGatt current,int status,int state){work.post(()->{
             if(closed.get()||current!=gatt)return;
             event("CONNECTION_STATE","status="+status+" state="+state);
-            if(status!=BluetoothGatt.GATT_SUCCESS||state==BluetoothProfile.STATE_DISCONNECTED){fail("GATT_CONNECTION_CLOSED");return;}
+            if(status!=BluetoothGatt.GATT_SUCCESS||state==BluetoothProfile.STATE_DISCONNECTED){
+                if(phase.equals("CONNECT")&&background){event("BACKGROUND_RETRY","status="+status+" state="+state);phase("CONNECT",90000);return;}
+                fail("GATT_CONNECTION_CLOSED");return;}
             if(state!=BluetoothProfile.STATE_CONNECTED||!phase.equals("CONNECT"))return;
             phase("MTU",0);long serial=phaseSerial;
             try{
@@ -75,10 +97,12 @@ public final class GattChannel implements LinkChannel {
             if(closed.get()||current!=gatt)return;
             event("MTU_REPLY","status="+status+" mtu="+mtu);
             if(status==BluetoothGatt.GATT_SUCCESS&&mtu>=23)payload=Math.min(244,mtu-3);
+            if(phase.equals("SERVICES")&&discovering&&!servicesDone){discovering=false;event("DISCOVERY_REISSUE","mtu_race_recovery=true");discover();return;}
             discover();
         });}
         public void onServicesDiscovered(BluetoothGatt current,int status){work.post(()->{
-            if(closed.get()||current!=gatt||!phase.equals("SERVICES"))return;
+            if(closed.get()||current!=gatt||!phase.equals("SERVICES")||servicesDone)return;
+            servicesDone=true;
             event("SERVICES_REPLY","status="+status);
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("GATT_SERVICE_ERROR");return;}
             try{
